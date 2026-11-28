@@ -1,0 +1,7 @@
+__pycache__/
+.build/
+.venv/
+Windows/
+*.pem
+release.json
+release.sig
