@@ -1,4 +1,5 @@
 """Self-contained per-user Windows installer."""
+from i18n import tr
 import base64
 import hashlib
 import os
@@ -70,9 +71,11 @@ def close_previous_window(executable):
     result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-EncodedCommand", args],
                             capture_output=True, timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode == 2:
-        raise OSError(f"Закрой окно «{product.NAME}» и запусти установщик ещё раз.")
+        raise OSError(tr(f"Закрой окно «{product.NAME}» и запусти установщик ещё раз.",
+                         f"Close {product.NAME} and run the installer again."))
     if result.returncode:
-        raise OSError(f"Проверка предыдущей версии завершилась с кодом Windows {result.returncode}.")
+        raise OSError(tr(f"Проверка предыдущей версии завершилась с кодом Windows {result.returncode}.",
+                         f"The previous installation check returned Windows code {result.returncode}."))
 
 
 def shortcuts(executable, programs):
@@ -110,13 +113,13 @@ def show_error(error):
     from tkinter import ttk
 
     window = tk.Tk()
-    window.title("Установка " + product.NAME)
+    window.title(tr("Установка ", "Installing ") + product.NAME)
     window.resizable(False, False)
     panel = ttk.Frame(window, padding=21)
     panel.grid()
-    ttk.Label(panel, text="Установка не завершилась", font=("Segoe UI", 13, "bold")).grid(sticky="w")
+    ttk.Label(panel, text=tr("Установка не завершилась", "Installation failed"), font=("Segoe UI", 13, "bold")).grid(sticky="w")
     ttk.Label(panel, text=str(error), wraplength=420, justify="left").grid(sticky="w", pady=(9, 17))
-    close = ttk.Button(panel, text="Закрыть", command=window.destroy)
+    close = ttk.Button(panel, text=tr("Закрыть", "Close"), command=window.destroy)
     close.grid(sticky="e")
     close.focus_set()
     window.bind("<Escape>", lambda _event: window.destroy())

@@ -47,7 +47,7 @@ def github_token(owner):
     return fields["password"]
 
 
-def publish(installer):
+def publish(installer, notes):
     tag = "v" + product.VERSION
     manifest_file, signature_file = (installer.with_name(name) for name in ("release.json", "release.sig"))
     payload = updates.verify_manifest(manifest_file.read_bytes(), signature_file.read_bytes(), tag)
@@ -79,7 +79,7 @@ def publish(installer):
     else:
         draft = api(releases, "POST", {"tag_name": tag, "target_commitish": "main",
                     "name": f"{product.NAME} {product.VERSION}", "draft": True,
-                    "body": "Правила для сайтов и приложений, новый установщик и подписанные автообновления."})
+                    "body": notes})
     upload_url = f"https://uploads.github.com/repos/{product.REPOSITORY}/releases/{draft['id']}/assets"
     for file in (manifest_file, signature_file, installer):
         print(f"Uploading {file.name}", flush=True)
@@ -92,6 +92,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("sign", "publish"))
     parser.add_argument("installer", type=Path)
+    parser.add_argument("--notes", default="")
     parser.add_argument("--key", type=Path, default=Path(os.environ["LOCALAPPDATA"]) /
                         "ShtefanovGate/release-ed25519.pem")
     args = parser.parse_args()
@@ -99,7 +100,7 @@ def main():
         if args.action == "sign":
             sign(args.installer, args.key)
         else:
-            publish(args.installer)
+            publish(args.installer, args.notes)
     except HTTPError as error:
         raise SystemExit(f"GitHub API returned HTTP {error.code}.") from None
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

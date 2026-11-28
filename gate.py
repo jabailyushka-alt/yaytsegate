@@ -1,4 +1,5 @@
 """Local CONNECT relay bound to one manually armed v2rayN/Xray generation."""
+from i18n import tr
 from dataclasses import dataclass
 import ctypes as ct
 from ctypes import wintypes as wt
@@ -67,12 +68,12 @@ def entry(ip, port, transport):
         address = str(ipaddress.ip_address(value))
     except ValueError:
         if not DNS_NAME.fullmatch(value):
-            raise ValueError("Не удалось распознать адрес сервера.") from None
+            raise ValueError(tr("Не удалось распознать адрес сервера.", "Could not recognize the server address.")) from None
         address = value
     number = int(port)
     transport = {"tcp": "raw", "splithttp": "xhttp"}.get(transport.strip().lower(), transport.strip().lower())
     if not 1 <= number <= 65535 or transport not in {"raw", "xhttp", "grpc"}:
-        raise ValueError("Нужны адрес, порт 1–65535 и транспорт raw, xhttp или grpc.")
+        raise ValueError(tr("Нужны адрес, порт 1–65535 и транспорт raw, xhttp или grpc.", "Enter an address, port 1–65535, and raw, xhttp, or grpc transport."))
     return address, number, transport
 
 
@@ -161,7 +162,7 @@ def tcp_table():
             return (TcpRow*count).from_buffer_copy(buffer, 4)
         if result != 122:
             break
-    raise Closed("Windows не вернула владельцев TCP-соединений.")
+    raise Closed(tr("Windows не вернула владельцев TCP-соединений.", "Windows did not report the TCP connection owners."))
 
 
 def local_side(row):
@@ -198,14 +199,14 @@ def process_details(pid):
     api.GetProcessTimes.argtypes = [wt.HANDLE] + [ct.POINTER(wt.FILETIME)]*4
     handle = api.OpenProcess(0x1000, False, pid)
     if not handle:
-        raise Closed("Xray остановился или заменился.")
+        raise Closed(tr("Xray остановился или заменился.", "Xray stopped or was replaced."))
     try:
         path = ct.create_unicode_buffer(32768)
         length = wt.DWORD(len(path))
         times = [wt.FILETIME() for _ in range(4)]
         if not (api.QueryFullProcessImageNameW(handle, 0, path, ct.byref(length)) and
                 api.GetProcessTimes(handle, *(ct.byref(value) for value in times))):
-            raise Closed("Не удалось прочитать путь и время запуска Xray.")
+            raise Closed(tr("Не удалось прочитать путь и время запуска Xray.", "Could not read the Xray path or launch time."))
         creation = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
         return Path(path.value).resolve(), (creation-116444736000000000)*100
     finally:

@@ -1,4 +1,5 @@
 """Opt-in, local-only removal of Claude site data and the Claude Desktop package data."""
+from i18n import tr
 import configparser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
@@ -79,7 +80,7 @@ def normalize_exception(text):
     parsed = urlsplit(text)
     value = (parsed.hostname or "").casefold().strip(".")
     if parsed.scheme not in ("", "http", "https") or parsed.username or not value:
-        raise ValueError("Введи домен или адрес сайта.")
+        raise ValueError(tr("Введи домен или адрес сайта.", "Enter a domain or website address."))
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:
@@ -90,7 +91,7 @@ def normalize_exception(text):
         value,
     ):
         return value
-    raise ValueError("Введи домен или адрес сайта.")
+    raise ValueError(tr("Введи домен или адрес сайта.", "Enter a domain or website address."))
 
 
 def cookie_exceptions():
@@ -98,7 +99,7 @@ def cookie_exceptions():
         return ()
     data = automatic.read_json(COOKIE_EXCEPTIONS)
     if not isinstance(data, list) or any(not isinstance(item, str) for item in data):
-        raise ValueError("Не удалось прочитать список исключений.")
+        raise ValueError(tr("Не удалось прочитать список исключений.", "Could not read the exceptions list."))
     return tuple(sorted({normalize_exception(item) for item in data}))
 
 
@@ -426,7 +427,7 @@ def clean_browser(browser, exe, profiles, all_sites, exceptions, step):
     finish_shutdown(list(browser_processes(exe)))
     if list(browser_processes(exe)):
         outcome.complete = False
-        outcome.note = "Браузер остался запущен. Закройте его полностью и повторите."
+        outcome.note = tr("Браузер остался запущен. Закройте его полностью и повторите.", "The browser is still running. Close it completely and try again.")
         step(browser.name, len(profiles))
         return outcome
     for profile in profiles:
@@ -438,7 +439,7 @@ def clean_browser(browser, exe, profiles, all_sites, exceptions, step):
                 if not all_sites:
                     gecko_data(profile)
                     outcome.complete = False
-                    outcome.note = "Cookies и хранилище сайта удалены. Общий кэш и история очищаются в Firefox."
+                    outcome.note = tr("Cookies и хранилище сайта удалены. Общий кэш и история очищаются в Firefox.", "Cookies and site storage were cleared. Clear the shared cache and history from Firefox.")
             else:
                 sites = chromium_sites(profile, DOMAINS) if not all_sites else None
                 for name in ("Network/Cookies", "Cookies"):
@@ -447,10 +448,10 @@ def clean_browser(browser, exe, profiles, all_sites, exceptions, step):
                     chromium_indexeddb(profile)
                     if not chromium_clear(profile, sites):
                         outcome.complete = False
-                        outcome.note = "Cookies и базы сайта удалены. Часть хранилищ очищается в браузере."
+                        outcome.note = tr("Cookies и базы сайта удалены. Часть хранилищ очищается в браузере.", "Cookies and site databases were cleared. Some storage must be cleared from the browser.")
         except (OSError, sqlite3.Error, subprocess.SubprocessError):
             outcome.complete = False
-            outcome.note = "Часть файлов была недоступна. Проверьте, что браузер полностью закрыт."
+            outcome.note = tr("Часть файлов была недоступна. Проверьте, что браузер полностью закрыт.", "Some files were unavailable. Make sure the browser is fully closed.")
         finally:
             step(browser.name, 1)
     return outcome
@@ -460,9 +461,9 @@ def empty_package_data(local):
     package_dir = local / "Packages"
     package = package_dir / desktop.FAMILY
     if not package.is_dir() or package.is_symlink() or package.is_junction():
-        raise OSError("Папка данных пакета Claude недоступна.")
+        raise OSError(tr("Папка данных пакета Claude недоступна.", "The Claude package data folder is unavailable."))
     if package.resolve() != package_dir.resolve() / desktop.FAMILY:
-        raise OSError("Папка данных Claude находится вне каталога пакетов.")
+        raise OSError(tr("Папка данных Claude находится вне каталога пакетов.", "The Claude data folder is outside the packages directory."))
     left = []
     for name in ("LocalCache", "LocalState", "RoamingState", "TempState", "AC", "Settings"):
         root = package / name
@@ -503,17 +504,17 @@ def reset_desktop():
         cli = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser().resolve()
         if cli.is_relative_to(as_package):
             return Result("Claude Desktop", complete=False,
-                          note="Сброс пропущен, чтобы сохранить папку сессий Claude Code внутри пакета.")
+                          note=tr("Сброс пропущен, чтобы сохранить папку сессий Claude Code внутри пакета.", "Reset skipped to preserve the Claude Code session folder inside the package."))
         close_windows(list(desktop.package_processes()))
         finish_shutdown(list(desktop.package_processes()))
         if list(desktop.package_processes()):
-            return Result("Claude Desktop", complete=False, note="Claude Desktop всё ещё запущен. Закройте его и повторите.")
+            return Result("Claude Desktop", complete=False, note=tr("Claude Desktop всё ещё запущен. Закройте его и повторите.", "Claude Desktop is still running. Close it and try again."))
         try:
             response = integration.ps(command).splitlines()[-1]
         except (OSError, IndexError, subprocess.SubprocessError):
             response = ""
         if response == "MISSING":
-            return Result("Claude Desktop", complete=False, note="Windows-версия Claude Desktop (MSIX) не найдена.")
+            return Result("Claude Desktop", complete=False, note=tr("Windows-версия Claude Desktop (MSIX) не найдена.", "Claude Desktop for Windows (MSIX) was not found."))
         root = local / "Claude"
         log_issue = False
         try:
@@ -523,24 +524,24 @@ def reset_desktop():
             log_issue = True
         if response == "RESET":
             return Result("Claude Desktop", profiles=1, complete=not log_issue,
-                          note="Данные приложения сброшены. Журнал остался заблокирован." if log_issue
-                          else "Windows сбросила данные приложения.")
+                          note=tr("Данные приложения сброшены. Журнал остался заблокирован.", "App data was reset. The log file stayed locked.") if log_issue
+                          else tr("Windows сбросила данные приложения.", "Windows reset the app data."))
         # Some package revisions reject Reset-AppxPackage. Clean the same user's package data in place.
         if list(desktop.package_processes()):
-            return Result("Claude Desktop", complete=False, note="Claude Desktop вновь запустился во время очистки.")
+            return Result("Claude Desktop", complete=False, note=tr("Claude Desktop вновь запустился во время очистки.", "Claude Desktop restarted during cleanup."))
         left = empty_package_data(local)
         if log_issue:
-            left.append("журнал Claude")
+            left.append(tr("журнал Claude", "Claude log"))
         if left:
             return Result("Claude Desktop", profiles=1, complete=False,
-                          note="Часть папок осталась заблокирована Windows. " + ", ".join(left))
-        return Result("Claude Desktop", profiles=1, note="Локальный профиль приложения очищен.")
+                          note=tr("Часть папок осталась заблокирована Windows. ", "Windows still has some folders locked. ") + ", ".join(left))
+        return Result("Claude Desktop", profiles=1, note=tr("Локальный профиль приложения очищен.", "The local app profile was cleared."))
     except (OSError, subprocess.SubprocessError, psutil.Error) as error:
-        return Result("Claude Desktop", complete=False, note="Не удалось очистить папку Claude Desktop. " + str(error))
+        return Result("Claude Desktop", complete=False, note=tr("Не удалось очистить папку Claude Desktop. ", "Could not clear the Claude Desktop folder. ") + str(error))
 
 
 def clear_local(progress, *, all_sites=False, exceptions=()):
-    progress(0, 0, "Ищу профили браузеров…")
+    progress(0, 0, tr("Ищу профили браузеров…", "Finding browser profiles…"))
     inventory = []
     outcomes = {}
     for browser, exe in browser_setup.discover():
@@ -548,7 +549,7 @@ def clear_local(progress, *, all_sites=False, exceptions=()):
         if profiles:
             inventory.append((browser, exe, profiles))
         elif browser.name not in CHROMIUM_DIRS and browser.name not in {"Firefox", "Opera", "LibreWolf", "Waterfox"}:
-            outcomes[browser.name] = Result(browser.name, complete=False, note="Профили этого браузера не обслуживаются.")
+            outcomes[browser.name] = Result(browser.name, complete=False, note=tr("Профили этого браузера не обслуживаются.", "This browser's profiles are unsupported."))
     total = sum(len(rows) for _, _, rows in inventory) + (0 if all_sites else 1)
     done = 0
     guard = threading.Lock()
@@ -557,7 +558,7 @@ def clear_local(progress, *, all_sites=False, exceptions=()):
         nonlocal done
         with guard:
             done += count
-            progress(done, total, f"Обработано · {name}")
+            progress(done, total, tr(f"Обработано · {name}", f"Done · {name}"))
 
     def reset():
         try:
@@ -565,7 +566,7 @@ def clear_local(progress, *, all_sites=False, exceptions=()):
         finally:
             step("Claude Desktop", 1)
 
-    progress(0, total, "Закрываю приложения и очищаю профили…")
+    progress(0, total, tr("Закрываю приложения и очищаю профили…", "Closing apps and clearing profiles…"))
     with ThreadPoolExecutor(max_workers=5) as pool:
         tasks = {pool.submit(clean_browser, browser, exe, rows, all_sites, exceptions, step): browser.name
                  for browser, exe, rows in inventory}
@@ -576,6 +577,6 @@ def clear_local(progress, *, all_sites=False, exceptions=()):
             try:
                 outcomes[name] = task.result()
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, psutil.Error):
-                outcomes[name] = Result(name, complete=False, note="Очистка этого профиля прервалась.")
-    progress(total or 1, total or 1, "Готово")
+                outcomes[name] = Result(name, complete=False, note=tr("Очистка этого профиля прервалась.", "Cleanup stopped for this profile."))
+    progress(total or 1, total or 1, tr("Готово", "Done"))
     return list(outcomes.values())

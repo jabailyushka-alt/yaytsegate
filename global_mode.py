@@ -1,4 +1,5 @@
 """Select an existing v2rayN profile using its own Windows interface."""
+from i18n import tr
 from contextlib import contextmanager
 from ctypes import wintypes
 import ctypes
@@ -31,7 +32,7 @@ public static class V2rayWindow {
 }
 '@
 $p=Get-Process -Id $pidV2
-if(!$p.MainWindowHandle){throw 'Открой окно v2rayN из трея и повтори.'}
+if(!$p.MainWindowHandle){throw $messages.window}
 $hwnd=$p.MainWindowHandle
 $t=[System.Windows.Automation.AutomationElement]
 $walker=[System.Windows.Automation.TreeScope]::Descendants
@@ -52,7 +53,7 @@ function Match-Row($grid) {
  }
 }
 $grid=$root.FindFirst($walker,$byId)
-if(!$grid){throw 'В этом окне не найден список серверов v2rayN.'}
+if(!$grid){throw $messages.grid}
 $row=Match-Row $grid
 if(!$row -and !$dry){
  foreach($item in $root.FindAll($walker,$all)){
@@ -78,13 +79,13 @@ if(!$row -and !$dry){
   }
  }
 }
-if(!$row){throw 'Не удалось найти выбранный сервер в v2rayN. Проверь фильтр списка серверов.'}
+if(!$row){throw $messages.row}
 if(!$dry){
  $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
  $cell=@($row.FindAll($walker,$all) | Where-Object {$_.Current.ClassName -eq 'DataGridCell' -and
       $_.Current.IsKeyboardFocusable} | Select-Object -First 1)
  if($cell.Count){$cell[0].SetFocus()}else{$grid.SetFocus()}
- if(!( [V2rayWindow]::PostMessage($hwnd,0x100,[IntPtr]13,[IntPtr]1) )){throw 'Windows заблокировала переключение v2rayN.'}
+ if(!( [V2rayWindow]::PostMessage($hwnd,0x100,[IntPtr]13,[IntPtr]1) )){throw $messages.blocked}
  [void][V2rayWindow]::PostMessage($hwnd,0x101,[IntPtr]13,[IntPtr]3221225473)
 }
 'FOUND'
@@ -94,7 +95,7 @@ if(!$dry){
 def select_profile(rows, approvals, priority, active, delay):
     allowed = [row for row in rows if row.approval in approvals]
     if not allowed:
-        raise gate.Closed("Отметь хотя бы один сервер v2rayN.")
+        raise gate.Closed(tr("Отметь хотя бы один сервер v2rayN.", "Select at least one v2rayN server."))
     return min(allowed, key=lambda row: (
         row.approval != priority, delay[row.id] if delay.get(row.id, 0) > 0 else float("inf"),
         row.id != active))
@@ -105,34 +106,42 @@ def switch(root, row, *, dry=False):
     keys = lambda item: (item.name, item.address.casefold(), item.port,
                          "tcp" if item.transport in ("tcp", "raw", "") else item.transport.casefold())
     if sum(keys(item) == keys(row) for item in records) != 1:
-        raise gate.Closed("В списке v2rayN найдено несколько одинаковых строк. Дай нужному серверу уникальное имя.")
+        raise gate.Closed(tr("В списке v2rayN найдено несколько одинаковых строк. Дай нужному серверу уникальное имя.", "v2rayN contains duplicate entries. Give the server a unique name."))
     payload = json.dumps({"name": row.name, "address": row.address, "port": str(row.port),
                           "network": row.transport}, ensure_ascii=False)
+    messages = json.dumps({
+        "start": tr("Сначала открой v2rayN.", "Open v2rayN first."),
+        "window": tr("Открой окно v2rayN из трея и повтори.", "Open v2rayN from the tray and try again."),
+        "grid": tr("Список серверов v2rayN не найден.", "The v2rayN server list was not found."),
+        "row": tr("Сервер не найден. Проверь фильтр v2rayN.", "Server not found. Check the v2rayN filter."),
+        "blocked": tr("Windows заблокировала переключение v2rayN.", "Windows blocked v2rayN profile switching."),
+    }, ensure_ascii=False)
     script = ("$exe=" + integration.literal(root / gate.V2RAY_NAME) + "; "
+              f"$messages={integration.literal(messages)} | ConvertFrom-Json; "
               "$p=Get-Process v2rayN -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe} | Select-Object -First 1; "
-              "if(!$p){throw 'Сначала открой v2rayN.'}; $pidV2=$p.Id; "
+              "if(!$p){throw $messages.start}; $pidV2=$p.Id; "
               f"$profile={integration.literal(payload)} | ConvertFrom-Json; "
               f"$dry=${'true' if dry else 'false'}; ")
-    if integration.ps(script + UI, "Переключение профиля v2rayN") != "FOUND":
-        raise gate.Closed("v2rayN не подтвердил команду выбора сервера.")
+    if integration.ps(script + UI, tr("Переключение профиля v2rayN", "Switching v2rayN profile")) != "FOUND":
+        raise gate.Closed(tr("v2rayN не подтвердил команду выбора сервера.", "v2rayN did not confirm the server selection."))
 
 
 def system_proxy(root):
     from browser_setup import INET
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET) as key:
         if winreg.QueryValueEx(key, "ProxyEnable")[0] != 1:
-            raise gate.Closed("В v2rayN нужно включить «Установить системный прокси».")
+            raise gate.Closed(tr("В v2rayN нужно включить «Установить системный прокси».", "Enable Set system proxy in v2rayN."))
         setting = str(winreg.QueryValueEx(key, "ProxyServer")[0])
     match = re.search(r"(?:^|;)(?:https=)?(?:127\.0\.0\.1|localhost):(\d+)(?:;|$)", setting, re.I)
     if not match:
-        raise gate.Closed("Системный прокси Windows не указывает на локальный порт v2rayN.")
+        raise gate.Closed(tr("Системный прокси Windows не указывает на локальный порт v2rayN.", "The Windows system proxy does not point to a local v2rayN port."))
     local = ("127.0.0.1", int(match[1]))
     for row in gate.tcp_table():
         if row.state == 2 and gate.local_side(row) == local:
             binary, _ = gate.process_details(row.pid)
             if binary.is_relative_to((root / "bin").resolve()):
                 return automatic.Route((), local, row.pid)
-    raise gate.Closed("Ожидаю запуска системного прокси v2rayN.")
+    raise gate.Closed(tr("Ожидаю запуска системного прокси v2rayN.", "Waiting for the v2rayN system proxy to start."))
 
 
 def clean_before_web():
@@ -150,7 +159,7 @@ def choose_default_browser():
         for browser, path in browser_setup.discover():
             if path.resolve() == executable:
                 return browser, executable
-    raise gate.Closed("Не удалось распознать браузер Windows для автоматической очистки cookies.")
+    raise gate.Closed(tr("Не удалось распознать браузер Windows для автоматической очистки cookies.", "The default Windows browser was not recognized for automatic cookie cleanup."))
 
 
 def clean_browser_before_web():
@@ -159,11 +168,11 @@ def clean_browser_before_web():
     browser, executable = choose_default_browser()
     profiles = list(dict.fromkeys(privacy_cleanup.profiles_for(browser, executable)))
     if not profiles:
-        raise gate.Closed("У браузера не найдены профили, в которых можно безопасно очистить cookies.")
+        raise gate.Closed(tr("У браузера не найдены профили, в которых можно безопасно очистить cookies.", "No supported profiles were found for this browser."))
     result = privacy_cleanup.clean_browser(browser, executable, profiles, True,
                                            privacy_cleanup.cookie_exceptions(), lambda *_: None)
     if not result.complete:
-        raise gate.Closed(result.note or "Очистка cookies не завершилась.")
+        raise gate.Closed(result.note or tr("Очистка cookies не завершилась.", "Cookie cleanup did not finish."))
 
 
 @contextmanager
@@ -178,7 +187,7 @@ def switching():
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         if kernel.WaitForSingleObject(handle, 20000) not in (0, 128):
-            raise gate.Closed("Уже выполняется переключение v2rayN.")
+            raise gate.Closed(tr("Уже выполняется переключение v2rayN.", "v2rayN is already switching profiles."))
         try:
             yield
         finally:
@@ -192,7 +201,7 @@ def prepare(root, profile=None):
         rows = catalog.profiles(root)
         approvals, priority = automatic.preferences(rows)
         if not approvals:
-            raise gate.Closed("Отметь хотя бы один сервер v2rayN.")
+            raise gate.Closed(tr("Отметь хотя бы один сервер v2rayN.", "Select at least one v2rayN server."))
         if not gate.v2ray_running(root):
             subprocess.Popen([str(root / gate.V2RAY_NAME)], cwd=root)
             deadline = time.monotonic() + 12
@@ -211,7 +220,7 @@ def prepare(root, profile=None):
         if profile:
             matching = [row for row in rows if row.id == profile and row.approval in approvals]
             if not matching:
-                raise gate.Closed("Профиль этого правила уже недоступен. Проверь галочки v2rayN.")
+                raise gate.Closed(tr("Профиль этого правила уже недоступен. Проверь галочки v2rayN.", "The rule's profile is unavailable. Check the selected v2rayN servers."))
             target = matching[0]
         else:
             target = select_profile(rows, approvals, priority, previous, delay)
@@ -228,7 +237,7 @@ def prepare(root, profile=None):
             except (OSError, ValueError, gate.Closed):
                 pass
             time.sleep(.25)
-        raise gate.Closed("v2rayN не подтвердил смену профиля. Проверь активный сервер в его окне.")
+        raise gate.Closed(tr("v2rayN не подтвердил смену профиля. Проверь активный сервер в его окне.", "v2rayN did not confirm the change. Check the active server in v2rayN."))
 
 
 def run():

@@ -1,4 +1,5 @@
 """User-defined triggers for the shared v2rayN route."""
+from i18n import tr
 from dataclasses import asdict, dataclass
 import os
 from pathlib import Path
@@ -33,24 +34,24 @@ def website(value):
     if "://" not in url:
         url = "https://" + url
     if any(char.isspace() or ord(char) < 32 for char in url) or "\\" in url:
-        raise ValueError("Укажи URL без пробелов.")
+        raise ValueError(tr("Укажи URL без пробелов.", "Enter a URL without spaces."))
     parsed = urlsplit(url)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname or
             parsed.username is not None or parsed.password is not None):
-        raise ValueError("Укажи ссылку http:// или https:// без логина и пароля.")
+        raise ValueError(tr("Укажи ссылку http:// или https:// без логина и пароля.", "Enter an http:// or https:// URL without credentials."))
     port = parsed.port
     if port is not None and port < 1:
-        raise ValueError("Порт сайта должен быть больше нуля.")
+        raise ValueError(tr("Порт сайта должен быть больше нуля.", "The port number must be greater than zero."))
     return url
 
 
 def executable(value, *, must_exist=True):
     path = Path(value.strip().strip('"'))
     if not path.is_absolute() or path.suffix.casefold() != ".exe":
-        raise ValueError("Выбери локальный исполняемый файл .exe.")
+        raise ValueError(tr("Выбери локальный исполняемый файл .exe.", "Choose a local .exe file."))
     path = path.resolve()
     if not path.drive or path.drive.startswith("\\") or (must_exist and not path.is_file()):
-        raise ValueError("Исполняемый файл не найден на локальном диске.")
+        raise ValueError(tr("Исполняемый файл не найден на локальном диске.", "The executable was not found on a local drive."))
     return str(path)
 
 
@@ -60,10 +61,10 @@ def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True):
     elif kind == "app":
         target = executable(target, must_exist=must_exist)
     elif kind != "package" or id != CLAUDE_APP.id or target != desktop.FAMILY:
-        raise ValueError("Неизвестный тип правила.")
+        raise ValueError(tr("Неизвестный тип правила.", "Unknown rule type."))
     rule_id = id or uuid4().hex
     if not re.fullmatch(r"[a-z0-9-]{1,64}", rule_id) or (profile is not None and not isinstance(profile, str)):
-        raise ValueError("Некорректные параметры правила.")
+        raise ValueError(tr("Некорректные параметры правила.", "Invalid rule settings."))
     fallback = urlsplit(target).hostname if kind == "site" else Path(target).stem
     return Rule(rule_id, kind, name.strip() or fallback, target, profile or None)
 
@@ -73,7 +74,7 @@ def load():
         return [CLAUDE_SITE, CLAUDE_APP]
     data = automatic.read_json(FILE)
     if not isinstance(data, list):
-        raise ValueError("Не удалось прочитать список правил.")
+        raise ValueError(tr("Не удалось прочитать список правил.", "Could not read the rules."))
     return [make_rule(item["kind"], item["name"], item["target"], item.get("profile"), item["id"],
                       must_exist=False) for item in data]
 
@@ -82,7 +83,7 @@ def save(rules):
     identifications = [(rule.kind, os.path.normcase(rule.target) if rule.kind == "app" else rule.target)
                        for rule in rules]
     if len(set(identifications)) != len(identifications):
-        raise ValueError("Такое правило уже есть.")
+        raise ValueError(tr("Такое правило уже есть.", "A rule for this target already exists."))
     automatic.write_json(FILE, [asdict(rule) for rule in rules])
 
 
@@ -90,7 +91,7 @@ def find(id):
     for rule in load():
         if rule.id == id:
             return rule
-    raise Closed("Правило больше не существует.")
+    raise Closed(tr("Правило больше не существует.", "This rule no longer exists."))
 
 
 def processes(rules):

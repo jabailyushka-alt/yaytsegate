@@ -1,4 +1,5 @@
 """Read the live v2rayN catalog without changing its configuration."""
+from i18n import tr
 from contextlib import closing
 from dataclasses import dataclass, replace
 import hashlib
@@ -51,7 +52,7 @@ def selected(root):
     file = root / "guiConfigs" / "guiNConfig.json"
     value = json.loads(file.read_bytes())["IndexId"]
     if not isinstance(value, str) or not value:
-        raise ValueError("Не выбран профиль v2rayN.")
+        raise ValueError(tr("Не выбран профиль v2rayN.", "No v2rayN profile is selected."))
     return value
 
 
@@ -72,10 +73,10 @@ def current(root):
         rows = profiles(root, active_id)
         if (len(rows) != 1 or rows[0].node != result.node or not result.identity or
                 rows[0].identity != result.identity or selected(root) != active_id):
-            raise Closed("Профиль изменился или его маршрут не удалось подтвердить.")
+            raise Closed(tr("Профиль изменился или его маршрут не удалось подтвердить.", "The profile changed or its route could not be verified."))
         return replace(result, profile=rows[0].approval)
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError) as error:
-        raise Closed("Не удалось прочитать текущий профиль v2rayN.") from error
+        raise Closed(tr("Не удалось прочитать текущий профиль v2rayN.", "Could not read the active v2rayN profile.")) from error
 
 
 def restore_initial(rows, legacy):

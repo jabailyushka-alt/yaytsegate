@@ -10,12 +10,13 @@ import threading
 import time
 import webbrowser
 
-from PySide6.QtCore import QLockFile, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QIcon
+from PySide6.QtCore import QEasingCurve, QLockFile, QPropertyAnimation, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMenu, QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+    QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 import automatic
@@ -25,56 +26,14 @@ import gate
 import global_mode
 from gate import Closed, ENV, ROOT
 import integration
+from i18n import set_language, tr
+from interface import ACCENT, MUTED, STYLE, TEXT, WARM, Dialog, Menu, OnlineIndicator, icon, icon_button, reveal
 import privacy_cleanup
 import product
 import updates
 import routing_rules
 import wfp
 
-STYLE = """
-QWidget { background: #15181f; color: #eef1f8; font-size: 13px; }
-QLabel { background: transparent; }
-QLabel#title { font-size: 32px; font-weight: 700; }
-QLabel#section { font-size: 16px; font-weight: 650; }
-QLabel#muted { color: #b1bacd; }
-QLabel#detail { color: #aab4c9; font-size: 12px; }
-QLabel#active { color: #a7e2cf; font-size: 12px; font-weight: 600; }
-QLabel#status { color: #bce6da; background: #203032; padding: 5px 10px; border-radius: 8px; font-size: 12px; }
-QFrame#rows, QFrame#privacyCard { background: #1c212b; border: 1px solid #31394a; border-radius: 16px; }
-QFrame#row { background: #1c212b; border: none; border-bottom: 1px solid #2c3443; }
-QFrame#row:hover { background: #232a39; }
-QWidget#list, QScrollArea { background: #1c212b; border: none; }
-QWidget#options, QWidget#progressPanel { background: transparent; }
-QPushButton { background: #293245; border: 1px solid #3b4861; border-radius: 8px; padding: 8px 12px; font-weight: 600; }
-QPushButton:hover { background: #36425a; }
-QPushButton:disabled { color: #929db1; background: #202632; border-color: #343e50; }
-QPushButton:focus, QLineEdit:focus { border-color: #afc6ff; }
-QPushButton#quiet { background: transparent; border-color: transparent; color: #b8c4da; padding: 5px; }
-QPushButton#quiet:hover { background: #232a39; color: #eef1f8; }
-QPushButton#quiet:focus { border-color: #afc6ff; }
-QPushButton#priority { color: #acb5c8; background: transparent; border-color: transparent; padding: 3px; font-size: 19px; }
-QPushButton#priority:hover { background: #303a4d; color: #f0d19b; }
-QPushButton#priority:checked { color: #f0d19b; }
-QPushButton#priority:disabled { color: #657085; }
-QPushButton#privacy { color: #ffd4c9; background: #352935; border-color: #533c4c; }
-QPushButton#privacy:hover { background: #453241; }
-QPushButton#privacy:disabled { background: #262530; border-color: #393344; color: #ad9fab; }
-QLineEdit { background: #1c212b; border: 1px solid #3a4459; border-radius: 8px; padding: 8px 11px; selection-background-color: #465c95; }
-QComboBox { background: #1c212b; border: 1px solid #3a4459; border-radius: 8px; padding: 8px 11px; }
-QListWidget { background: #1c212b; border: 1px solid #3a4459; border-radius: 8px; outline: none; }
-QListWidget::item { padding: 8px; }
-QListWidget::item:selected { background: #354765; color: #ffffff; }
-QCheckBox { background: transparent; padding: 3px 2px; }
-QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid #74809a; border-radius: 5px; background: #222936; }
-QCheckBox::indicator:checked { background: #bbccff; border-color: #bbccff; image: url("CHECK_PATH"); }
-QCheckBox::indicator:disabled { background: #262c38; border-color: #50596e; }
-QCheckBox:focus { border: 1px solid #afc6ff; border-radius: 6px; }
-QScrollBar:vertical { width: 8px; background: #1c212b; margin: 3px; }
-QScrollBar::handle:vertical { background: #596782; min-height: 30px; border-radius: 3px; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QProgressBar { background: #2a3345; border: none; border-radius: 4px; min-height: 8px; max-height: 8px; }
-QProgressBar::chunk { background: #a8c5ff; border-radius: 4px; }
-"""
 DISABLED = ENV / "setup-paused"
 
 
@@ -84,15 +43,29 @@ def label(text="", style=""):
     return element
 
 
-def show_dialog(parent, title, headline, details="", *, actions=(("close", "Закрыть"),),
-                default="close", danger=False):
-    dialog = QDialog(parent)
+class ServerName(QLabel):
+    def __init__(self, name, tooltip):
+        super().__init__(objectName="serverName")
+        self.name = name
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setToolTip(tooltip)
+        self.setAccessibleName(name)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def resizeEvent(self, event):
+        self.setText(self.fontMetrics().elidedText(self.name, Qt.TextElideMode.ElideRight, self.width()))
+        super().resizeEvent(event)
+
+
+def show_dialog(parent, title, headline, details="", *, actions=None, default="close", danger=False):
+    actions = actions or (("close", tr("Закрыть", "Close")),)
+    dialog = Dialog(parent)
     dialog.setWindowTitle(title)
     dialog.setMinimumWidth(405)
     dialog.resize(480, 0)
     body = QVBoxLayout(dialog)
-    body.setContentsMargins(20, 18, 20, 17)
-    body.setSpacing(13)
+    body.setContentsMargins(25, 23, 25, 21)
+    body.setSpacing(17)
     main = label(headline, "section")
     main.setWordWrap(True)
     body.addWidget(main)
@@ -128,9 +101,10 @@ def alert(parent, title, details):
     show_dialog(parent, title, title, details)
 
 
-def confirm(parent, title, headline, details="", *, action="Продолжить", danger=False):
+def confirm(parent, title, headline, details="", *, action=None, danger=False):
+    action = action or tr("Продолжить", "Continue")
     return show_dialog(parent, title, headline, details,
-                       actions=(("cancel", "Отмена"), ("yes", action)), default="cancel", danger=danger) == "yes"
+                       actions=(("cancel", tr("Отмена", "Cancel")), ("yes", action)), default="cancel", danger=danger) == "yes"
 
 
 def save(approved, priority):
@@ -160,13 +134,13 @@ class PrivacyWorker(QThread):
         lock = QLockFile(str(automatic.PURGING))
         lock.setStaleLockTime(0)
         if not lock.tryLock(0):
-            self.finished_cleanup.emit([], "Очистка уже выполняется.")
+            self.finished_cleanup.emit([], tr("Очистка уже выполняется.", "Cleanup is already running."))
             return
         try:
             report = privacy_cleanup.clear_local(self.cleanup_progress.emit, all_sites=self.all_sites,
                                                  exceptions=self.exceptions)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            self.finished_cleanup.emit([], "Очистка прервалась. Запустите её повторно после закрытия приложений.")
+            self.finished_cleanup.emit([], tr("Очистка прервалась. Запустите её повторно после закрытия приложений.", "Cleanup stopped. Close the apps and try again."))
         else:
             self.finished_cleanup.emit(report, "")
         finally:
@@ -180,15 +154,17 @@ class ConnectionWorker(QThread):
         try:
             self.report.emit(integration.connection_report())
         except (OSError, ValueError, TypeError, KeyError):
-            self.report.emit("Не удалось прочитать состояние " + product.NAME + ".")
+            self.report.emit(tr("Не удалось прочитать состояние ", "Could not read the status of ") + product.NAME + ".")
 
 
 class Window(QWidget):
+    language_changed = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(product.NAME)
-        self.resize(766, 671)
-        self.setMinimumSize(590, 545)
+        self.resize(770, 635)
+        self.setMinimumSize(575, 485)
         self.catalog = []
         self.approved = set()
         self.priority = None
@@ -197,43 +173,48 @@ class Window(QWidget):
         self.privacy_worker = None
         self.connection_worker = None
         self.catalog_stamp = None
+        self.setting_up = False
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 23, 28, 17)
-        layout.setSpacing(14)
+        layout.setContentsMargins(32, 29, 32, 19)
+        layout.setSpacing(22)
         top = QHBoxLayout()
         top.setSpacing(12)
-        icon = QLabel()
-        icon.setPixmap(self.windowIcon().pixmap(38, 38))
-        top.addWidget(icon)
-        top.addWidget(label(product.NAME, "title"))
+        mark = QLabel()
+        mark.setPixmap(self.windowIcon().pixmap(38, 38))
+        top.addWidget(mark)
+        title = label(product.NAME, "title")
+        title.setToolTip(f"{product.NAME} {product.VERSION}")
+        top.addWidget(title)
         top.addStretch()
-        open_web = QPushButton("Правила")
+        open_web = icon_button("rules", tr("Правила", "Rules"), tr("Правила", "Rules"), style="action")
         open_web.clicked.connect(self.edit_rules)
         top.addWidget(open_web)
-        self.indicator = label("Системный прокси", "status")
-        self.indicator.setToolTip("Правила выбирают профиль общего системного прокси v2rayN.")
-        top.addWidget(self.indicator)
+        self.language_button = icon_button("globe", tr("Switch to English", "Переключить на русский"),
+                                           tr("EN", "RU"), color=MUTED)
+        self.language_button.clicked.connect(self.switch_language)
+        top.addWidget(self.language_button)
         layout.addLayout(top)
 
         header = QHBoxLayout()
-        header.addWidget(label("Серверы v2rayN", "section"))
+        header.addWidget(label(tr("Серверы", "Servers"), "section"))
         self.count = label("", "muted")
+        self.count.setToolTip(tr("Отмечено / всего серверов v2rayN", "Selected / total v2rayN servers"))
         header.addWidget(self.count)
         header.addStretch()
-        self.search = QLineEdit(placeholderText="Найти сервер")
+        self.search = QLineEdit(placeholderText=tr("Поиск", "Search"))
+        self.search.addAction(icon("search", MUTED), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setMinimumWidth(162)
-        self.search.setMaximumWidth(250)
+        self.search.setMaximumWidth(225)
         self.search.setClearButtonEnabled(True)
         self.search_timer = QTimer(self, interval=85, singleShot=True)
-        self.search_timer.timeout.connect(self.render)
+        self.search_timer.timeout.connect(self.reload)
         self.search.textChanged.connect(lambda: self.search_timer.start())
         header.addWidget(self.search)
         layout.addLayout(header)
-        layout.addWidget(label("Галочка разрешает сервер. Звезда задаёт приоритет.", "detail"))
 
         card = QFrame(objectName="rows")
         box = QVBoxLayout(card)
-        box.setContentsMargins(1, 4, 1, 4)
+        box.setContentsMargins(6, 6, 6, 6)
         scroll = QScrollArea(widgetResizable=True)
         listing = QWidget(objectName="list")
         self.rows = QVBoxLayout(listing)
@@ -244,28 +225,30 @@ class Window(QWidget):
         layout.addWidget(card, 1)
         privacy = QFrame(objectName="privacyCard")
         privacy_layout = QVBoxLayout(privacy)
-        privacy_layout.setContentsMargins(15, 13, 15, 13)
-        privacy_layout.setSpacing(9)
-        privacy_layout.addWidget(label("Локальные данные", "section"))
-        self.cookies = QCheckBox("Очищать cookies перед открытием сайта")
-        self.cookies.setToolTip("Работает при запуске сайта из программы. Действуют сохранённые исключения.")
-        self.cookies.clicked.connect(self.toggle_cookies)
-        privacy_layout.addWidget(self.cookies)
-        self.cookie_hint = label("При запуске сайта из правил браузер закроется для очистки cookies. Исключения сохранятся.", "detail")
-        self.cookie_hint.setWordWrap(True)
-        privacy_layout.addWidget(self.cookie_hint)
+        privacy_layout.setContentsMargins(17, 13, 15, 13)
+        privacy_layout.setSpacing(12)
         tools = QHBoxLayout()
-        tools.setSpacing(8)
-        self.clear_data = QPushButton("Очистить данные Claude", objectName="privacy")
-        self.clear_data.clicked.connect(lambda: self.begin_cleanup(False))
-        tools.addWidget(self.clear_data)
-        self.clear_all_cookies = QPushButton("Очистить все cookies браузеров")
-        self.clear_all_cookies.clicked.connect(lambda: self.begin_cleanup(True))
-        tools.addWidget(self.clear_all_cookies)
+        tools.setSpacing(10)
+        privacy_icon = QLabel()
+        privacy_icon.setPixmap(icon("shield", ACCENT).pixmap(20, 20))
+        tools.addWidget(privacy_icon)
+        tools.addWidget(label(tr("Данные", "Privacy"), "section"))
         tools.addStretch()
-        self.exceptions = QPushButton("Исключения", objectName="quiet")
-        self.exceptions.clicked.connect(self.edit_exceptions)
-        tools.addWidget(self.exceptions)
+        self.cookies = QCheckBox(tr("Очистка cookies при запуске сайта", "Clear cookies on site launch"))
+        self.cookies.setToolTip(tr("Действует при запуске из Gate, с учётом исключений.",
+                                   "Applies to sites opened from Gate and respects exceptions."))
+        self.cookies.clicked.connect(self.toggle_cookies)
+        tools.addWidget(self.cookies)
+        more = icon_button("more", tr("Управление данными", "Privacy options"), color=MUTED)
+        menu = Menu(more)
+        self.clear_data = menu.addAction(icon("trash"), tr("Очистить данные Claude", "Clear Claude data"),
+                                         lambda: self.begin_cleanup(False))
+        self.clear_all_cookies = menu.addAction(icon("cookie"), tr("Очистить все cookies", "Clear all cookies"),
+                                                lambda: self.begin_cleanup(True))
+        menu.addSeparator()
+        self.exceptions = menu.addAction(icon("shield"), tr("Исключения", "Exceptions"), self.edit_exceptions)
+        more.clicked.connect(lambda: menu.popup(more.mapToGlobal(more.rect().bottomLeft())))
+        tools.addWidget(more)
         privacy_layout.addLayout(tools)
         self.progress_panel = QWidget(objectName="progressPanel")
         loading = QVBoxLayout(self.progress_panel)
@@ -280,7 +263,10 @@ class Window(QWidget):
         loading.addLayout(caption)
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setAccessibleName("Ход очистки")
+        self.progress_bar.setAccessibleName(tr("Ход очистки", "Cleanup progress"))
+        self.progress_animation = QPropertyAnimation(self.progress_bar, b"value", self)
+        self.progress_animation.setDuration(170)
+        self.progress_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         loading.addWidget(self.progress_bar)
         self.progress_panel.hide()
         privacy_layout.addWidget(self.progress_panel)
@@ -289,26 +275,37 @@ class Window(QWidget):
         self.footer = label("", "detail")
         self.footer.setWordWrap(True)
         footer.addWidget(self.footer, 1)
-        self.diagnose = QPushButton("Диагностика", objectName="quiet")
+        self.diagnose = icon_button("activity", tr("Диагностика", "Diagnostics"), color=MUTED)
         self.diagnose.clicked.connect(self.check_connection)
         footer.addWidget(self.diagnose)
-        self.undo = QPushButton("Отключить интеграцию", objectName="quiet")
+        self.undo = icon_button("power", tr("Настроить v2rayN", "Set up v2rayN"), color=MUTED)
         self.undo.clicked.connect(self.change_setup)
         footer.addWidget(self.undo)
         layout.addLayout(footer)
-        self.browser_info = label("", "detail")
-        self.browser_info.setWordWrap(True)
-        layout.addWidget(self.browser_info)
-
         self.timer = QTimer(self, interval=1300)
         self.timer.timeout.connect(self.reload)
         self.timer.start()
         self.refresh_exceptions()
         self.reload()
 
+    def busy(self):
+        return self.setting_up or any(worker and worker.isRunning()
+                                      for worker in (self.privacy_worker, self.connection_worker))
+
+    def switch_language(self):
+        if self.busy():
+            return
+        try:
+            selected = tr("en", "ru")
+            set_language(selected)
+        except OSError as error:
+            alert(self, product.NAME, str(error))
+            return
+        self.language_changed.emit(selected)
+
     def check_connection(self):
         self.diagnose.setEnabled(False)
-        self.diagnose.setText("Проверяю…")
+        self.diagnose.setToolTip(tr("Проверяю…", "Checking…"))
         self.connection_worker = ConnectionWorker(self)
         self.connection_worker.report.connect(self.show_connection_report)
         self.connection_worker.finished.connect(self.connection_check_finished)
@@ -318,35 +315,35 @@ class Window(QWidget):
         try:
             rules = routing_rules.load()
         except (OSError, ValueError, KeyError, TypeError) as error:
-            alert(self, "Правила", str(error))
+            alert(self, tr("Правила", "Rules"), str(error))
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Правила сайтов и приложений")
-        dialog.resize(625, 415)
+        dialog = Dialog(self)
+        dialog.setWindowTitle(tr("Правила", "Rules"))
+        dialog.resize(655, 448)
         layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(21, 19, 21, 17)
-        layout.setSpacing(10)
-        layout.addWidget(label("Правила сайтов и приложений", "section"))
-        summary = label("Сайты открывай отсюда или из трея. Приложения отслеживаются и при обычном запуске.", "detail")
+        layout.setContentsMargins(26, 23, 26, 22)
+        layout.setSpacing(15)
+        summary = label(tr("Сайты с правилами открывай здесь или из трея.",
+                           "Open sites with rules here or from the tray."), "detail")
         summary.setWordWrap(True)
         layout.addWidget(summary)
         items = QListWidget()
         layout.addWidget(items, 1)
-        add_site = QPushButton("Добавить сайт")
-        add_app = QPushButton("Добавить приложение")
+        add_site = icon_button("plus", tr("Добавить сайт", "Add site"), tr("Сайт", "Site"), style="action")
+        add_app = icon_button("app", tr("Добавить приложение", "Add app"), tr("Приложение", "App"), style="action")
         first = QHBoxLayout()
         first.addWidget(add_site)
         first.addWidget(add_app)
         first.addStretch()
         layout.addLayout(first)
         actions = QHBoxLayout()
-        open_item = QPushButton("Открыть")
-        edit = QPushButton("Изменить", objectName="quiet")
-        remove = QPushButton("Удалить", objectName="quiet")
+        open_item = icon_button("open", tr("Открыть", "Open"), tr("Открыть", "Open"), style="action")
+        edit = icon_button("edit", tr("Изменить", "Edit"))
+        remove = icon_button("trash", tr("Удалить", "Delete"))
         for button in (open_item, edit, remove):
             actions.addWidget(button)
         actions.addStretch()
-        done = QPushButton("Закрыть", objectName="quiet")
+        done = QPushButton(tr("Закрыть", "Close"), objectName="quiet")
         actions.addWidget(done)
         layout.addLayout(actions)
         profile_names = {row.id: row.name for row in self.catalog if row.approval in self.approved}
@@ -354,9 +351,10 @@ class Window(QWidget):
         def redraw(select=None):
             items.clear()
             for rule in rules:
-                kind = "Сайт" if rule.kind == "site" else "Приложение"
-                route = profile_names.get(rule.profile, "Профиль недоступен") if rule.profile else "Общий выбор"
-                item = QListWidgetItem(f"{rule.name}  ·  {kind}  ·  {route}\n{rule.target if rule.kind != 'package' else 'Приложение Windows'}")
+                route = profile_names.get(rule.profile, tr("Профиль недоступен", "Profile unavailable")) if rule.profile else tr("Общий выбор", "Default selection")
+                item = QListWidgetItem(icon("globe" if rule.kind == "site" else "app", MUTED),
+                                       f"{rule.name}  ·  {route}")
+                item.setToolTip(rule.target if rule.kind != "package" else tr("Приложение Windows", "Windows app"))
                 item.setData(Qt.ItemDataRole.UserRole, rule.id)
                 items.addItem(item)
                 if rule.id == select:
@@ -376,51 +374,52 @@ class Window(QWidget):
             try:
                 routing_rules.save(candidate)
             except (ValueError, OSError) as error:
-                alert(dialog, "Правила", str(error))
+                alert(dialog, tr("Правила", "Rules"), str(error))
                 return False
             rules[:] = candidate
             redraw(chosen)
             return True
 
         def configure(kind, existing=None):
-            entry = QDialog(dialog)
-            entry.setWindowTitle("Настройка сайта" if kind == "site" else "Настройка приложения")
+            entry = Dialog(dialog)
+            entry.setWindowTitle(tr("Настройка сайта", "Site rule") if kind == "site" else tr("Настройка приложения", "App rule"))
             entry.resize(495, 280)
             form = QVBoxLayout(entry)
-            form.setContentsMargins(19, 17, 19, 17)
-            name = QLineEdit(existing.name if existing else "", placeholderText="Название")
+            form.setContentsMargins(25, 22, 25, 22)
+            form.setSpacing(13)
+            name = QLineEdit(existing.name if existing else "", placeholderText=tr("Название", "Name"))
             form.addWidget(name)
             if kind != "package":
-                form.addWidget(label("Адрес сайта" if kind == "site" else "Исполняемый файл", "detail"))
+                form.addWidget(label(tr("Адрес сайта", "Website address") if kind == "site" else tr("Исполняемый файл", "Executable file"), "detail"))
                 target = QLineEdit(existing.target if existing else "",
-                                   placeholderText="example.com" if kind == "site" else "Выбери файл .exe")
+                                   placeholderText="example.com" if kind == "site" else tr("Выбери файл .exe", "Choose an .exe file"))
                 path_line = QHBoxLayout()
                 path_line.addWidget(target, 1)
                 if kind == "app":
-                    browse = QPushButton("Выбрать")
+                    browse = QPushButton(tr("Выбрать", "Browse"))
                     def pick():
-                        path, _ = QFileDialog.getOpenFileName(entry, "Исполняемый файл", str(Path.home()),
-                                                             "Приложения (*.exe)")
+                        path, _ = QFileDialog.getOpenFileName(entry, tr("Исполняемый файл", "Executable file"), str(Path.home()),
+                                                             tr("Приложения (*.exe)", "Applications (*.exe)"))
                         if path:
                             target.setText(path)
                     browse.clicked.connect(pick)
                     path_line.addWidget(browse)
                 form.addLayout(path_line)
-            form.addWidget(label("Профиль v2rayN", "detail"))
+            form.addWidget(label(tr("Профиль v2rayN", "v2rayN profile"), "detail"))
             profile = QComboBox()
-            profile.addItem("Общий выбор", None)
+            profile.addItem(tr("Общий выбор", "Default selection"), None)
             for profile_id, title in profile_names.items():
                 profile.addItem(title, profile_id)
             if existing and existing.profile:
                 if profile.findData(existing.profile) < 0:
-                    profile.addItem("Профиль недоступен", existing.profile)
+                    profile.addItem(tr("Профиль недоступен", "Profile unavailable"), existing.profile)
                 profile.setCurrentIndex(profile.findData(existing.profile))
             form.addWidget(profile)
             buttons = QHBoxLayout()
             buttons.addStretch()
-            cancel = QPushButton("Отмена", objectName="quiet")
+            cancel = QPushButton(tr("Отмена", "Cancel"), objectName="quiet")
             cancel.clicked.connect(entry.reject)
-            accept = QPushButton("Сохранить")
+            accept = QPushButton(tr("Сохранить", "Save"), objectName="primary")
             buttons.addWidget(cancel)
             buttons.addWidget(accept)
             form.addLayout(buttons)
@@ -431,7 +430,7 @@ class Window(QWidget):
                         profile.currentData(), existing.id if existing else None,
                     )
                 except (ValueError, OSError) as error:
-                    alert(entry, "Правило", str(error))
+                    alert(entry, tr("Правило", "Rule"), str(error))
                     return
                 updated = [rule if item.id == rule.id else item for item in rules] if existing else [*rules, rule]
                 if persist(updated, rule.id):
@@ -451,23 +450,22 @@ class Window(QWidget):
         dialog.exec()
 
     def show_connection_report(self, report):
-        if show_dialog(self, "Диагностика", "Подключение к Claude", report,
-                       actions=(("copy", "Скопировать отчёт"), ("close", "Закрыть"))) == "copy":
+        if show_dialog(self, tr("Диагностика", "Diagnostics"), tr("Подключение к Claude", "Claude connection"), report,
+                       actions=(("copy", tr("Скопировать отчёт", "Copy report")), ("close", tr("Закрыть", "Close")))) == "copy":
             QApplication.clipboard().setText(report)
 
     def connection_check_finished(self):
         self.diagnose.setEnabled(True)
-        self.diagnose.setText("Диагностика")
+        self.diagnose.setToolTip(tr("Диагностика", "Diagnostics"))
 
     def edit_exceptions(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Исключения для cookies")
+        dialog = Dialog(self)
+        dialog.setWindowTitle(tr("Исключения для cookies", "Cookie exceptions"))
         dialog.resize(430, 335)
         layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(10)
-        layout.addWidget(label("Сохранить cookies этих сайтов", "section"))
-        copy = label("Исключения действуют при общей очистке и включают поддомены.", "detail")
+        layout.setContentsMargins(25, 22, 25, 22)
+        layout.setSpacing(14)
+        copy = label(tr("Исключения действуют при общей очистке и включают поддомены.", "Exceptions cover subdomains."), "detail")
         copy.setWordWrap(True)
         layout.addWidget(copy)
         items = QListWidget()
@@ -475,20 +473,20 @@ class Window(QWidget):
         try:
             items.addItems(list(privacy_cleanup.cookie_exceptions()))
         except (ValueError, OSError) as error:
-            alert(self, "Исключения", str(error))
+            alert(self, tr("Исключения", "Exceptions"), str(error))
             return
         edit = QHBoxLayout()
-        domain = QLineEdit(placeholderText="Например, higgsfield.ai")
+        domain = QLineEdit(placeholderText=tr("Например, higgsfield.ai", "example.com"))
         edit.addWidget(domain, 1)
-        add = QPushButton("Добавить")
+        add = QPushButton(tr("Добавить", "Add"))
         edit.addWidget(add)
         layout.addLayout(edit)
         actions = QHBoxLayout()
-        remove = QPushButton("Удалить выбранное", objectName="quiet")
+        remove = icon_button("trash", tr("Удалить выбранное", "Remove selection"))
         remove.setEnabled(False)
         actions.addWidget(remove)
         actions.addStretch()
-        save_button = QPushButton("Сохранить")
+        save_button = QPushButton(tr("Сохранить", "Save"), objectName="primary")
         actions.addWidget(save_button)
         layout.addLayout(actions)
 
@@ -496,7 +494,7 @@ class Window(QWidget):
             try:
                 value = privacy_cleanup.normalize_exception(domain.text())
             except ValueError as error:
-                alert(dialog, "Исключения", str(error))
+                alert(dialog, tr("Исключения", "Exceptions"), str(error))
                 return
             if not items.findItems(value, Qt.MatchFlag.MatchExactly):
                 items.addItem(value)
@@ -507,7 +505,7 @@ class Window(QWidget):
             try:
                 privacy_cleanup.save_exceptions(items.item(index).text() for index in range(items.count()))
             except (OSError, ValueError) as error:
-                alert(dialog, "Исключения", str(error))
+                alert(dialog, tr("Исключения", "Exceptions"), str(error))
                 return
             dialog.accept()
 
@@ -524,7 +522,8 @@ class Window(QWidget):
             count = len(privacy_cleanup.cookie_exceptions())
         except (OSError, ValueError):
             count = None
-        self.exceptions.setText(f"Исключения · {count}" if count else "Исключения")
+        caption = tr("Исключения", "Exceptions")
+        self.exceptions.setText(f"{caption} · {count}" if count else caption)
 
     def reload(self):
         self.show_integration()
@@ -537,34 +536,37 @@ class Window(QWidget):
                 self.catalog_stamp = stamp
             self.approved, self.priority = automatic.preferences(self.catalog)
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
-            self.footer.setText("Список v2rayN временно недоступен.")
+            self.footer.setText(tr("Список v2rayN недоступен", "v2rayN servers unavailable"))
             return
         background = worker_status()
-        self.indicator.setText("v2rayN · общий маршрут" if background.get("mode") == "global" else "v2rayN")
         if self.privacy_worker and self.privacy_worker.isRunning():
-            self.footer.setText("Windows очищает локальные данные Claude…")
+            self.footer.setText(tr("Очистка данных…", "Cleaning data…"))
         elif background.get("mode") == "global" and background.get("issue"):
-            self.footer.setText("Последнее переключение не подтверждено. Подробности в диагностике.")
+            self.footer.setText(tr("Проверь подключение", "Check the connection"))
         elif background.get("mode") == "global":
-            self.footer.setText("Действует общий системный прокси v2rayN.")
+            self.footer.setText(tr("Системный прокси v2rayN", "v2rayN system proxy"))
         else:
-            self.footer.setText("Автопереключение сейчас недоступно.")
+            self.footer.setText(tr("Автопереключение выключено", "Auto-switching inactive"))
         self.render()
         delay = background.get("delay", {})
         issues = background.get("issues", {})
         active = background.get("active")
         for id, meta in self.controls.items():
             item_delay = delay.get(id)
-            issue = automatic.FAILURES.get(issues.get(id), "")
-            if id == active:
-                meta.setText("В работе")
+            issue = automatic.failure(issues.get(id))
+            online = id == active
+            meta.set_online(online)
+            if online:
+                meta.setText("")
+                issue = tr("Активный профиль", "Active profile")
             elif item_delay is not None:
-                meta.setText(f"{item_delay} мс")
+                meta.setText(f"{item_delay} {tr('мс', 'ms')}")
             elif issue:
-                meta.setText("Проверка…" if issues[id] == "pending" else "Ошибка проверки")
+                meta.setText(tr("Проверка…", "Checking…") if issues[id] == "pending" else tr("Ошибка проверки", "Check failed"))
             else:
                 meta.setText("")
             meta.setToolTip(issue)
+            meta.setAccessibleName(issue)
 
     def show_integration(self):
         try:
@@ -578,32 +580,17 @@ class Window(QWidget):
         except (OSError, ValueError, AttributeError):
             checked = False
         self.cookies.setChecked(checked)
-        self.cookie_hint.setVisible(self.cookies.isChecked())
-        self.undo.setText("Отключить интеграцию" if record else "Настроить v2rayN")
-        if enabled:
-            self.browser_info.setText("Чтобы запустить сайт с правилом, открой его из списка правил или трея.")
-            return
-        if not record:
-            self.browser_info.setText("")
-            return
-        configured = ", ".join(item["name"] for item in record["browsers"])
-        skipped = ", ".join(record["unavailable"])
-        cookies_skipped = ", ".join(record.get("cookie_skipped", []))
-        parts = []
-        if configured:
-            parts.append(f"Настроены {configured}")
-        if skipped:
-            parts.append(f"Требуют ручной настройки {skipped}")
-        if cookies_skipped and record["cookies"]:
-            parts.append(f"Блокировка cookies недоступна для {cookies_skipped}")
-        self.browser_info.setText(". ".join(parts))
+        setup_label = tr("Отключить интеграцию", "Disconnect v2rayN") if record else tr("Настроить v2rayN", "Set up v2rayN")
+        self.undo.setToolTip(setup_label)
+        self.undo.setAccessibleName(setup_label)
+        self.undo.setIcon(icon("power", ACCENT if enabled else MUTED))
+        self.language_button.setEnabled(not self.busy())
 
     def toggle_cookies(self, checked):
         try:
-            if checked and not confirm(self, "Автоматическая очистка", "Очищать cookies перед запуском сайта?",
-                                       product.NAME + " закроет браузер по умолчанию и удалит cookies всех сайтов, "
-                                       "кроме исключений. На остальных сайтах может понадобиться войти снова.",
-                                       action="Включить"):
+            if checked and not confirm(self, tr("Автоматическая очистка", "Automatic cleanup"), tr("Очищать cookies перед запуском сайта?", "Clear cookies before opening a site?"),
+                                       product.NAME + tr(" закроет браузер по умолчанию и удалит cookies всех сайтов, кроме исключений. На остальных сайтах может понадобиться войти снова.", " will close the default browser and delete cookies for sites outside your exceptions. You may need to sign in again."),
+                                       action=tr("Включить", "Enable")):
                 self.reload()
                 return
             automatic.write_json(global_mode.OPTIONS, {"clear_before_web": checked})
@@ -617,23 +604,23 @@ class Window(QWidget):
         try:
             exceptions = privacy_cleanup.cookie_exceptions() if all_sites else ()
         except (OSError, ValueError) as error:
-            alert(self, "Исключения", str(error))
+            alert(self, tr("Исключения", "Exceptions"), str(error))
             return
-        title = "Очистить все cookies" if all_sites else "Очистить данные Claude"
-        headline = "Удалить cookies всех сайтов в найденных профилях?" if all_sites else "Удалить локальные данные Claude?"
-        detail = ("Браузеры закроются. После очистки придётся заново войти на сайты."
-                  if all_sites else "Браузеры закроются, а локальный профиль Claude Desktop будет сброшен.")
+        title = tr("Очистить все cookies", "Clear all cookies") if all_sites else tr("Очистить данные Claude", "Clear Claude data")
+        headline = tr("Удалить cookies всех сайтов в найденных профилях?", "Delete cookies from the detected browser profiles?") if all_sites else tr("Удалить локальные данные Claude?", "Clear local Claude data?")
+        detail = (tr("Браузеры закроются. После очистки придётся заново войти на сайты.", "Your browsers will close. You may need to sign in to sites again.")
+                  if all_sites else tr("Браузеры закроются, а локальный профиль Claude Desktop будет сброшен.", "Your browsers will close and the local Claude Desktop profile will be reset."))
         if exceptions:
-            detail += " Cookies сайтов из списка исключений сохранятся."
-        if not confirm(self, title, headline, detail + " Сохрани незавершённую работу перед очисткой.",
-                       action="Очистить", danger=True):
+            detail += tr(" Cookies сайтов из списка исключений сохранятся.", " Cookies for sites in your exceptions will be kept.")
+        if not confirm(self, title, headline, detail + tr(" Сохрани незавершённую работу перед очисткой.", " Save your work before clearing this data."),
+                       action=tr("Очистить", "Clear"), danger=True):
             return
         self.clear_data.setEnabled(False)
         self.clear_all_cookies.setEnabled(False)
         self.exceptions.setEnabled(False)
         self.undo.setEnabled(False)
         self.progress_panel.show()
-        self.show_progress(0, 0, "Подготавливаю очистку…")
+        self.show_progress(0, 0, tr("Подготавливаю очистку…", "Preparing cleanup…"))
         self.privacy_worker = PrivacyWorker(self, all_sites, exceptions)
         self.privacy_worker.cleanup_progress.connect(self.show_progress)
         self.privacy_worker.finished_cleanup.connect(self.cleanup_result)
@@ -642,8 +629,12 @@ class Window(QWidget):
         self.reload()
 
     def show_progress(self, completed, total, text):
+        self.progress_animation.stop()
         self.progress_bar.setRange(0, total)
-        self.progress_bar.setValue(completed)
+        if total:
+            self.progress_animation.setStartValue(max(self.progress_bar.value(), 0))
+            self.progress_animation.setEndValue(completed)
+            self.progress_animation.start()
         self.progress_label.setText(text)
         self.progress_count.setText(f"{round(completed * 100 / total)}%" if total else "")
 
@@ -656,26 +647,25 @@ class Window(QWidget):
 
     def cleanup_result(self, results, error):
         if error:
-            self.show_progress(0, 1, "Очистка не завершилась")
+            self.show_progress(0, 1, tr("Очистка не завершилась", "Cleanup failed"))
         detail = []
         for row in results:
             heading = row.name
             if row.profiles:
-                heading += f" · профилей: {row.profiles}"
+                heading += tr(f" · профилей {row.profiles}", f" · {row.profiles} profiles")
             if row.cookies:
-                heading += f" · удалено cookies: {row.cookies}"
-            detail.append(heading + ("\n" + row.note if row.note else "\nОчистка завершена."))
-        message = error or ("Очистка завершилась с замечаниями." if any(not row.complete for row in results)
-                            else "Очистка завершена.")
-        actions = (("close", "Закрыть"),)
+                heading += tr(f" · удалено cookies {row.cookies}", f" · {row.cookies} cookies cleared")
+            detail.append(heading + ("\n" + row.note if row.note else tr("\nОчистка завершена.", "\nCleanup complete.")))
+        message = error or (tr("Очистка завершилась с замечаниями.", "Cleanup finished with issues.") if any(not row.complete for row in results)
+                            else tr("Очистка завершена.", "Cleanup complete."))
+        actions = (("close", tr("Закрыть", "Close")),)
         if any(not row.complete and row.name not in {"Claude Desktop", "Internet Explorer"} for row in results):
-            actions = (("site", "Очистка данных сайта в браузере"), *actions)
-        if show_dialog(self, "Данные Claude", message, "\n\n".join(detail), actions=actions) == "site":
+            actions = (("site", tr("Очистка данных сайта в браузере", "Clear site data in your browser")), *actions)
+        if show_dialog(self, tr("Данные Claude", "Claude data"), message, "\n\n".join(detail), actions=actions) == "site":
             webbrowser.open(privacy_cleanup.SITE_HELP)
 
     def closeEvent(self, event):
-        if ((self.privacy_worker and self.privacy_worker.isRunning()) or
-                (self.connection_worker and self.connection_worker.isRunning())):
+        if self.busy():
             event.ignore()
             return
         super().closeEvent(event)
@@ -684,29 +674,31 @@ class Window(QWidget):
         if not integration.state():
             self.first_run()
             return
-        if not confirm(self, "Интеграция v2rayN", "Отключить автоматическое переключение?",
-                       action="Отключить", danger=True):
+        if not confirm(self, tr("Интеграция v2rayN", "v2rayN integration"), tr("Отключить автоматическое переключение?", "Turn off automatic switching?"),
+                       action=tr("Отключить", "Turn off"), danger=True):
             return
         try:
             DISABLED.touch()
             integration.rollback()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            alert(self, "Правила Windows", str(error))
+            alert(self, tr("Правила Windows", "Windows rules"), str(error))
         self.reload()
 
     def first_run(self):
         global ROOT
         if not gate.valid_v2ray(ROOT):
             chosen, _ = QFileDialog.getOpenFileName(
-                self, "Где находится v2rayN.exe?", str(Path.home()), "v2rayN (v2rayN.exe)")
+                self, tr("Где находится v2rayN.exe?", "Locate v2rayN.exe"), str(Path.home()), "v2rayN (v2rayN.exe)")
             root = Path(chosen).parent if chosen else None
             if not root or not gate.valid_v2ray(root):
-                self.footer.setText("Укажи папку установленного v2rayN, чтобы завершить настройку.")
+                self.footer.setText(tr("Укажи папку установленного v2rayN, чтобы завершить настройку.", "Choose the v2rayN installation folder to finish setup."))
                 return
             gate.V2RAY_PATH.write_text(str(root), encoding="utf-8")
             ROOT = root
         env = QApplication.instance()
-        self.footer.setText("Windows настраивает переключение профилей…")
+        self.setting_up = True
+        self.language_button.setEnabled(False)
+        self.footer.setText(tr("Windows настраивает переключение профилей…", "Setting up profile switching…"))
         env.processEvents()
         try:
             exe = Path(sys.executable).resolve()
@@ -714,10 +706,12 @@ class Window(QWidget):
             DISABLED.unlink(missing_ok=True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             report = integration.setup_report(error)
-            choice = show_dialog(self, "Настройка " + product.NAME, "Настройка не завершилась", str(error),
-                                 actions=(("copy", "Скопировать отчёт"), ("close", "Закрыть")))
+            choice = show_dialog(self, tr("Настройка ", "Set up ") + product.NAME, tr("Настройка не завершилась", "Setup failed"), str(error),
+                                 actions=(("copy", tr("Скопировать отчёт", "Copy report")), ("close", tr("Закрыть", "Close"))))
             if choice == "copy":
                 QApplication.clipboard().setText(report)
+        finally:
+            self.setting_up = False
         self.reload()
 
     def update_profile(self, row, selected, *, priority=False):
@@ -735,7 +729,7 @@ class Window(QWidget):
         try:
             save(approved, first)
         except OSError:
-            alert(self, product.NAME, "Не удалось сохранить выбор.")
+            alert(self, product.NAME, tr("Не удалось сохранить выбор.", "Could not save your selection."))
             self.shown = None
         self.reload()
 
@@ -751,7 +745,7 @@ class Window(QWidget):
                 item.widget().hide()
                 item.widget().deleteLater()
         self.controls.clear()
-        self.count.setText(f"{sum(row.approval in self.approved for row in self.catalog)} отмечено")
+        self.count.setText(f"{sum(row.approval in self.approved for row in self.catalog)} / {len(self.catalog)}")
         displayed = 0
         for row in sorted(self.catalog, key=lambda row: (row.approval != self.priority, row.approval not in self.approved)):
             if query and query not in f"{row.name} {row.address} {row.port} {row.group}".casefold():
@@ -759,33 +753,36 @@ class Window(QWidget):
             displayed += 1
             frame = QFrame(objectName="row")
             line = QHBoxLayout(frame)
-            line.setContentsMargins(8, 7, 8, 7)
+            frame.setMinimumHeight(56)
+            line.setContentsMargins(10, 9, 10, 9)
             line.setSpacing(11)
             checked = row.approval in self.approved
             check = QCheckBox()
-            check.setAccessibleName(f"Использовать сервер {row.name}")
+            check.setAccessibleName(tr(f"Использовать сервер {row.name}", f"Use server {row.name}"))
+            check.setToolTip(tr("Использовать сервер", "Use server"))
             check.setChecked(checked)
             check.setEnabled(bool(row.id))
             check.toggled.connect(lambda state, item=row: self.update_profile(item, state))
             line.addWidget(check)
-            details = QVBoxLayout()
-            details.setSpacing(1)
-            name = label(row.name)
-            name.setToolTip(row.name)
-            details.addWidget(name)
-            description = (f"{row.address}:{row.port}  ·  {row.transport}" if row.port else "Составной профиль")
-            details.addWidget(label(description, "detail"))
-            line.addLayout(details, 1)
+            address = f"{row.address}:{row.port}" if row.port else row.address
+            line.addWidget(ServerName(row.name, f"{row.name}\n{address}".strip()), 1)
+            transport = f"{row.port} · {row.transport}" if row.port else tr("Группа", "Group")
+            endpoint = label(transport, "muted")
+            endpoint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            line.addWidget(endpoint)
             if not row.id:
-                line.addWidget(label("Не поддерживается", "detail"))
+                line.addWidget(label(tr("Не поддерживается", "Unsupported"), "detail"))
             else:
-                self.controls[row.id] = label("", "active")
+                self.controls[row.id] = OnlineIndicator()
+                self.controls[row.id].setMinimumWidth(30)
+                self.controls[row.id].setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 line.addWidget(self.controls[row.id])
                 first = row.approval == self.priority
-                star = QPushButton("★" if first else "☆", objectName="priority")
-                star.setAccessibleName(f"Приоритет для {row.name}")
-                star.setToolTip("Убрать приоритет" if first else "Проверять этот сервер первым")
-                star.setFixedWidth(35)
+                tip = tr("Убрать приоритет", "Remove priority") if first else tr("Сделать приоритетным", "Set as priority")
+                star = icon_button("star", tip, style="priority", color=MUTED)
+                if first:
+                    star.setIcon(icon("star", WARM, filled=True))
+                star.setAccessibleName(tr(f"Приоритет для {row.name}", f"Priority for {row.name}"))
                 star.setCheckable(True)
                 star.setChecked(first)
                 star.setEnabled(checked)
@@ -793,7 +790,7 @@ class Window(QWidget):
                 line.addWidget(star)
             self.rows.addWidget(frame)
         if not displayed:
-            self.rows.addWidget(label("Серверы не найдены.", "muted"))
+            self.rows.addWidget(label(tr("Серверы не найдены.", "No servers found"), "muted"))
         self.rows.addStretch()
 
 
@@ -801,7 +798,7 @@ def open_rule(rule_id):
     try:
         record = integration.state()
         if not record or not record.get("ready") or record.get("mode") != "global":
-            raise Closed("Сперва заверши настройку " + product.NAME + ".")
+            raise Closed(tr("Сперва заверши настройку ", "Finish setting up ") + product.NAME + ".")
         rule = routing_rules.find(rule_id)
         selected = global_mode.prepare(ROOT, rule.profile)
         if rule.kind == "site":
@@ -809,13 +806,13 @@ def open_rule(rule_id):
                 lock = QLockFile(str(automatic.PURGING))
                 lock.setStaleLockTime(0)
                 if not lock.tryLock(0):
-                    raise Closed("Дождись окончания другой очистки.")
+                    raise Closed(tr("Дождись окончания другой очистки.", "Wait for the current cleanup to finish."))
                 try:
                     global_mode.clean_browser_before_web()
                 finally:
                     lock.unlock()
             if catalog.selected(ROOT) != selected:
-                raise Closed("Активный профиль v2rayN изменился. Открой сайт ещё раз.")
+                raise Closed(tr("Активный профиль v2rayN изменился. Открой сайт ещё раз.", "The active v2rayN profile changed. Open the site again."))
             global_mode.system_proxy(ROOT)
             os.startfile(rule.target)
         elif rule.kind == "package":
@@ -853,8 +850,8 @@ def raise_settings():
     return True
 
 
-def listen_for_settings(window):
-    server = QLocalServer(window)
+def listen_for_settings(app, current_window):
+    server = QLocalServer(app)
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     if server.listen(settings_channel()):
         def show_settings():
@@ -862,6 +859,7 @@ def listen_for_settings(window):
                 connection = server.nextPendingConnection()
                 connection.close()
                 connection.deleteLater()
+            window = current_window()
             if window.isMinimized():
                 window.showNormal()
             else:
@@ -876,7 +874,7 @@ def listen_for_settings(window):
 def system_tray(app):
     tray = QSystemTrayIcon(app.windowIcon(), app)
     tray.setToolTip(product.NAME)
-    menu = QMenu()
+    menu = Menu()
     tray.setContextMenu(menu)
 
     def open_settings():
@@ -889,8 +887,15 @@ def system_tray(app):
             except OSError as error:
                 alert(None, product.NAME, str(error))
 
-    menu.addAction("Открыть настройки", open_settings)
-    rules = menu.addMenu("Правила")
+    settings = menu.addAction(icon("app"), "", open_settings)
+    rules = menu.addMenu(icon("rules"), "")
+
+    def translate_menu():
+        settings.setText(tr("Открыть настройки", "Open settings"))
+        rules.setTitle(tr("Правила", "Rules"))
+
+    menu.aboutToShow.connect(translate_menu)
+
     def populate_rules():
         rules.clear()
         try:
@@ -898,9 +903,10 @@ def system_tray(app):
         except (OSError, ValueError, KeyError, TypeError):
             entries = []
         for rule in entries:
-            rules.addAction(rule.name, lambda _checked=False, id=rule.id: launch_rule(id))
+            rules.addAction(icon("globe" if rule.kind == "site" else "app"), rule.name,
+                            lambda _checked=False, id=rule.id: launch_rule(id))
         if not rules.actions():
-            rules.addAction("Нет правил").setEnabled(False)
+            rules.addAction(tr("Нет правил", "No rules")).setEnabled(False)
     rules.aboutToShow.connect(populate_rules)
     tray.activated.connect(lambda reason: open_settings()
                            if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
@@ -913,12 +919,18 @@ def create_application():
     app.setApplicationName(product.NAME)
     app.setApplicationVersion(product.VERSION)
     app.setStyle("Fusion")
-    available = QFontDatabase.families()
-    family = next((name for name in ("Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI")
-                   if name in available), "Segoe UI")
-    app.setFont(QFont(family, 10))
     assets = Path(__file__).parent
-    app.setWindowIcon(QIcon(str(assets / "gate.ico")))
+    font = QFontDatabase.addApplicationFont(str(assets / "assets" / "Inter.ttf"))
+    families = QFontDatabase.applicationFontFamilies(font) if font >= 0 else []
+    app.setFont(QFont(families[0] if families else "Segoe UI", 10))
+    palette = app.palette()
+    for role, color in ((QPalette.ColorRole.Window, "#191918"), (QPalette.ColorRole.WindowText, TEXT),
+                        (QPalette.ColorRole.Base, "#212120"), (QPalette.ColorRole.Text, TEXT),
+                        (QPalette.ColorRole.Button, "#272725"), (QPalette.ColorRole.ButtonText, TEXT),
+                        (QPalette.ColorRole.Highlight, "#455846"), (QPalette.ColorRole.HighlightedText, TEXT)):
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
+    app.setWindowIcon(icon("brand"))
     app.setStyleSheet(STYLE.replace("CHECK_PATH", (assets / "checked.png").as_posix()))
     return app
 
@@ -979,12 +991,30 @@ def main():
             raise_settings()
             return 0
     window = Window()
+
+    def show_window(widget):
+        widget.show()
+        dark = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(widget.winId())), 20,
+                                                  ctypes.byref(dark), ctypes.sizeof(dark))
+        reveal(widget)
+
+    def refresh_language(_selected):
+        nonlocal window
+        previous = window
+        window = Window()
+        window.language_changed.connect(refresh_language)
+        window.setGeometry(previous.geometry())
+        window.search.setText(previous.search.text())
+        show_window(window)
+        previous.timer.stop()
+        previous.close()
+        previous.deleteLater()
+
     if not verify:
-        settings_listener = listen_for_settings(window)
-    window.show()
-    value = ctypes.c_int(1)
-    ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(window.winId())), 20,
-                                              ctypes.byref(value), ctypes.sizeof(value))
+        settings_listener = listen_for_settings(app, lambda: window)
+        window.language_changed.connect(refresh_language)
+    show_window(window)
     if verify:
         QTimer.singleShot(100, lambda: app.exit(0 if window.catalog and window.grab().save(args[1]) else 1))
     elif args == ["--first-run"] or (getattr(sys, "frozen", False) and not integration.state() and not DISABLED.exists()):
@@ -1001,7 +1031,7 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["--remove-legacy-desktop"]:
         try:
             integration.ps(integration.legacy_firewall_rules() + "$rules | Disable-NetFirewallRule",
-                           "Отключение старых правил Claude Desktop")
+                           tr("Отключение старых правил Claude Desktop", "Removing legacy Claude Desktop rules"))
         except OSError:
             raise SystemExit(1)
     elif sys.argv[1:] in (["--network-rule-on"], ["--network-rule-off"]):

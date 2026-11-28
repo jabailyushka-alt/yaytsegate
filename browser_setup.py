@@ -1,4 +1,5 @@
 """Discover registered browsers and prepare reversible, site-specific policies."""
+from i18n import tr
 from base64 import b64encode
 from dataclasses import dataclass
 import json
@@ -128,7 +129,7 @@ def apply(changes):
     for row in changes:
         before = read(row["path"], row["name"])
         if before not in (row["before"], row["after"]):
-            raise RuntimeError("Настройки браузера изменились во время установки.")
+            raise RuntimeError(tr("Настройки браузера изменились во время установки.", "Browser settings changed during installation."))
         if before != row["after"]:
             write(row["path"], row["name"], row["after"])
 
@@ -168,14 +169,14 @@ def allowed_change(row):
 def system_pac():
     settings = values(reg.HKEY_CURRENT_USER, INET)
     if settings.get("AutoConfigURL", ("",))[0]:
-        raise ValueError("В Windows уже задан отдельный автоматический прокси.")
+        raise ValueError(tr("В Windows уже задан отдельный автоматический прокси.", "Windows already has a separate automatic proxy."))
     raw = str(settings.get("ProxyServer", ("",))[0]) if settings.get("ProxyEnable", (0,))[0] else ""
     proxies = {}
     for item in raw.split(";") if raw else ():
         protocol, has_protocol, server = item.partition("=")
         protocol, server = (protocol.lower(), server) if has_protocol else ("all", protocol)
         if not re.fullmatch(r"([a-zA-Z0-9.\-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5}", server):
-            raise ValueError("Не удалось сохранить системный прокси для остальных сайтов.")
+            raise ValueError(tr("Не удалось сохранить системный прокси для остальных сайтов.", "Could not preserve the system proxy for other sites."))
         proxies[protocol] = ("SOCKS " if protocol == "socks" else "PROXY ") + server + "; DIRECT"
     bypass = str(settings.get("ProxyOverride", ("",))[0]).split(";")
     code = (

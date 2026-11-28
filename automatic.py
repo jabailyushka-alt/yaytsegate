@@ -17,6 +17,7 @@ import desktop
 from gate import Closed, ENV, LISTENER, ROOT, Server, local_side, peer_owner, tcp_table
 import wfp
 import sqlite3
+from i18n import tr
 
 PREFS = ENV / "automatic.json"
 STATUS = ENV / "background.json"
@@ -24,15 +25,19 @@ PURGING = ENV / "claude-cleanup.lock"
 PROBE_HOSTS = ("example.com", "www.cloudflare.com")
 INTERVAL = 12
 FAILURES = {
-    "config": "Параметры профиля не поддерживаются",
-    "core": "Xray не запустился",
-    "job": "Windows не разрешила запустить изолированный Xray",
-    "listener": "Xray не открыл локальный порт",
-    "timeout": "Сервер не ответил на проверку",
-    "tls": "Сбой при проверке сертификата",
-    "network": "Нет HTTPS-соединения через сервер",
-    "pending": "Проверка…",
+    "config": ("Параметры профиля не поддерживаются", "Unsupported profile settings"),
+    "core": ("Xray не запустился", "Xray did not start"),
+    "job": ("Windows не разрешила запустить изолированный Xray", "Windows blocked the isolated Xray process"),
+    "listener": ("Xray не открыл локальный порт", "Xray did not open a local port"),
+    "timeout": ("Сервер не ответил на проверку", "The server did not respond"),
+    "tls": ("Сбой при проверке сертификата", "Certificate check failed"),
+    "network": ("Нет HTTPS-соединения через сервер", "The server could not establish an HTTPS connection"),
+    "pending": ("Проверка…", "Checking…"),
 }
+
+
+def failure(reason, default=""):
+    return tr(*FAILURES[reason]) if reason in FAILURES else default
 
 
 def read_json(path):

@@ -25,8 +25,8 @@ def main():
         raise SystemExit("The Windows installer must be built on Windows.")
     package = BUILD / "app"
     freeze("ClaudeGate", "settings_app.py", package,
-           "--add-data", str(ROOT / "gate.ico") + ":.",
-           "--add-data", str(ROOT / "checked.png") + ":.")
+           "--add-data", str(ROOT / "checked.png") + ":.",
+           "--add-data", str(ROOT / "assets") + ":assets")
     payload = BUILD / "payload.zip"
     files = package / "ClaudeGate"
     with ZipFile(payload, "w", compression=ZIP_DEFLATED, compresslevel=6) as archive:

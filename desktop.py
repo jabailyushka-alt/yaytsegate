@@ -1,4 +1,5 @@
 """Claude Desktop activation through its verified local-only endpoint."""
+from i18n import tr
 import ctypes as c
 from ctypes import wintypes as w
 import os
@@ -143,19 +144,19 @@ def installed_package_sid():
     enumerate_packages.argtypes = [w.LPCWSTR, c.POINTER(w.DWORD), c.c_void_p, c.POINTER(w.DWORD), c.c_void_p]
     count, length = w.DWORD(), w.DWORD()
     if enumerate_packages(FAMILY, c.byref(count), None, c.byref(length), None) != 122 or not count.value:
-        raise Closed("Windows не нашла установленный пакет Claude Desktop.")
+        raise Closed(tr("Windows не нашла установленный пакет Claude Desktop.", "Windows could not find an installed Claude Desktop package."))
     derive = c.WinDLL("userenv").DeriveAppContainerSidFromAppContainerName
     derive.argtypes = [w.LPCWSTR, c.POINTER(c.c_void_p)]
     sid = c.c_void_p()
     if derive(FAMILY, c.byref(sid)) != 0:
-        raise Closed("Windows не определила идентификатор Claude Desktop.")
+        raise Closed(tr("Windows не определила идентификатор Claude Desktop.", "Windows could not identify the Claude Desktop package."))
     security = c.WinDLL("advapi32")
     convert = security.ConvertSidToStringSidW
     convert.argtypes = [c.c_void_p, c.POINTER(w.LPWSTR)]
     text = w.LPWSTR()
     try:
         if not convert(sid, c.byref(text)):
-            raise Closed("Не удалось прочитать идентификатор Claude Desktop.")
+            raise Closed(tr("Не удалось прочитать идентификатор Claude Desktop.", "Could not read the Claude Desktop package ID."))
         return text.value
     finally:
         security.FreeSid.argtypes = [c.c_void_p]
@@ -191,7 +192,7 @@ def restart(args=None):
             pass
     _, alive = psutil.wait_procs(running, timeout=3)
     if alive:
-        raise Closed("Windows не завершила все процессы Claude Desktop.")
+        raise Closed(tr("Windows не завершила все процессы Claude Desktop.", "Windows could not close every Claude Desktop process."))
     return activate(args)
 
 
@@ -212,7 +213,8 @@ def activate(args=None):
             pid = w.DWORD()
             result = invoke(instance, AUMID, args, 0, c.byref(pid))
             if result < 0:
-                raise OSError(f"Запуск Claude Desktop завершился ошибкой 0x{result & 0xffffffff:08X}.")
+                code = f"0x{result & 0xffffffff:08X}"
+                raise OSError(tr(f"Ошибка запуска Claude Desktop {code}.", f"Could not start Claude Desktop ({code})."))
             return pid.value
         finally:
             release(instance)
@@ -228,4 +230,4 @@ def elevate(script, action):
     command = action if getattr(sys, "frozen", False) else f'"{script}" {action}'
     code = api(None, "runas", sys.executable, command, os.path.dirname(script), 1)
     if not code or code <= 32:
-        raise OSError("Windows не подтвердила изменение правил Claude Desktop.")
+        raise OSError(tr("Windows не подтвердила изменение правил Claude Desktop.", "Windows did not confirm the rule changes for Claude Desktop."))

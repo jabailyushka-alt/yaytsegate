@@ -1,4 +1,5 @@
 """Download and verify updates published by the project's maintainers."""
+from i18n import tr
 from contextlib import closing
 import hashlib
 import json
@@ -126,7 +127,7 @@ def schedule(installer, digest):
         "$t=New-ScheduledTaskTrigger -Once -At ((Get-Date).AddSeconds(12)); "
         "Register-ScheduledTask -TaskPath '\\' -TaskName $task -Action $a -Trigger $t "
         "-Principal $p -Settings $s -Force | Out-Null",
-        "Планирование обновления",
+        tr("Планирование обновления", "Scheduling the update"),
     )
 
 

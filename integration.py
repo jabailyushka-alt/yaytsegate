@@ -1,4 +1,5 @@
 """Track the exact browser, task and Windows Filtering Platform changes we own."""
+from i18n import tr
 import base64
 from collections import Counter
 from contextlib import closing
@@ -35,7 +36,8 @@ def write_state(record):
     runtime.write_json(STATE, record)
 
 
-def ps(code, stage="Команда Windows"):
+def ps(code, stage=None):
+    stage = stage or tr("Команда Windows", "Windows command")
     full = ("$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "
             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; try {\n") + code + """
     } catch {
@@ -54,9 +56,10 @@ def ps(code, stage="Команда Windows"):
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=53,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired as error:
-        raise OSError(f"{stage}\nWindows не ответила за 53 секунды.") from error
+        raise OSError(f"{stage}\n" + tr("Windows не ответила за 53 секунды.", "Windows did not respond within 53 seconds.")) from error
     except OSError as error:
-        raise OSError(f"{stage}\nНе удалось запустить PowerShell. {error.strerror or error}") from error
+        message = tr("Не удалось запустить PowerShell.", "Could not start PowerShell.")
+        raise OSError(f"{stage}\n{message} {error.strerror or error}") from error
     if result.returncode:
         raise OSError(f"{stage}\n{error_detail(result)}")
     return result.stdout.strip()
@@ -71,12 +74,13 @@ def error_detail(result):
         except ValueError:
             continue
         if note.get("native") == 1223:
-            return "Запрос прав администратора был отменён (1223)."
+            return tr("Запрос прав администратора был отменён (1223).", "The administrator prompt was canceled (1223).")
         suffix = " · ".join(str(note[key]) for key in ("hresult", "id") if note.get(key))
         return f"{note['message']}\n{suffix}".strip()
     lines = [line.strip() for line in result.stderr.splitlines() if line.strip()
              and not line.startswith(("#< CLIXML", "<Objs"))]
-    return "\n".join(lines)[:650] if lines else f"PowerShell завершился с кодом {result.returncode}."
+    return "\n".join(lines)[:650] if lines else tr(f"PowerShell завершился с кодом {result.returncode}.",
+                                                  f"PowerShell exited with code {result.returncode}.")
 
 
 def setup_report(error):
@@ -103,7 +107,7 @@ def inspect_task():
         "if($t){$xml=Export-ScheduledTask -InputObject $t; "
         "[pscustomobject]@{exe=$t.Actions[0].Execute;args=$t.Actions[0].Arguments;count=@($t.Actions).Count;"
         "running=($t.State -eq 'Running');xml=$xml}|ConvertTo-Json -Compress}",
-        "Проверка фоновой задачи",
+        tr("Проверка фоновой задачи", "Checking the background task"),
     )
     return json.loads(output) if output else None
 
@@ -128,7 +132,7 @@ def install_task(exe):
        "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew "
        "-RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1); "
        "Register-ScheduledTask -TaskName $task -Action $a -Trigger @($atLogon,$heartbeat) -Principal $p -Settings $s -Force | Out-Null; "
-       "Start-ScheduledTask -TaskName $task", "Установка фоновой задачи")
+       "Start-ScheduledTask -TaskName $task", tr("Установка фоновой задачи", "Installing the background task"))
 
 
 def replace_task(previous, current_exe):
@@ -136,14 +140,14 @@ def replace_task(previous, current_exe):
     if latest and (Path(latest["exe"]) != Path(current_exe) or latest["args"] != "--background"):
         if previous and latest["exe"] == previous["exe"] and latest["args"] == previous["args"]:
             return
-        raise RuntimeError("Фоновая задача изменена вне Claude Gate. Её настройки сохранены.")
+        raise RuntimeError(tr("Фоновая задача изменена вне Claude Gate. Её настройки сохранены.", "The background task was changed outside Gate. Its settings were preserved."))
     code = (f"$task='{TASK}'; $t=Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue; "
             "if($t){Stop-ScheduledTask -InputObject $t; Unregister-ScheduledTask -InputObject $t -Confirm:$false}; ")
     if previous:
         code += f"Register-ScheduledTask -TaskName $task -Xml {literal(previous['xml'])} -Force | Out-Null; "
         if previous["running"]:
             code += "Start-ScheduledTask -TaskName $task"
-    ps(code, "Восстановление фоновой задачи")
+    ps(code, tr("Восстановление фоновой задачи", "Restoring the background task"))
 
 
 def elevated(arguments, stage):
@@ -159,9 +163,9 @@ def elevated(arguments, stage):
 
 
 def change_firewall(enable):
-    elevated(["--network-rule-on" if enable else "--network-rule-off"], "Правила брандмауэра Claude Desktop")
+    elevated(["--network-rule-on" if enable else "--network-rule-off"], tr("Правила брандмауэра Claude Desktop", "Claude Desktop firewall rules"))
     if wfp.status() != enable:
-        raise RuntimeError("Windows не подтвердила правила для Claude Desktop.")
+        raise RuntimeError(tr("Windows не подтвердила правила для Claude Desktop.", "Windows did not confirm the Claude Desktop rules."))
 
 
 def apply_browser_rules(changes, restore=False):
@@ -176,10 +180,10 @@ def apply_browser_rules(changes, restore=False):
         plan = Path(file.name)
     try:
         runtime.write_json(plan, {"changes": changes, "restore": restore, "user": os.environ.get("USERPROFILE")})
-        elevated(["--browser-policy-plan", str(plan)], "Правила браузеров")
+        elevated(["--browser-policy-plan", str(plan)], tr("Правила браузеров", "Browser rules"))
         result = runtime.read_json(plan)
         if "result" not in result:
-            raise RuntimeError("Windows не подтвердила изменение правил браузеров.")
+            raise RuntimeError(tr("Windows не подтвердила изменение правил браузеров.", "Windows did not confirm the browser rule changes."))
         return result["result"]
     finally:
         plan.unlink(missing_ok=True)
@@ -220,7 +224,7 @@ def verify_worker(exe, *, global_mode=False):
             except Exception:
                 pass
         time.sleep(.3)
-    raise RuntimeError("Windows не запустила фоновую защиту.")
+    raise RuntimeError(tr("Windows не запустила фоновую защиту.", "Windows did not start the background task."))
 
 
 def gate_pac(value):
@@ -279,9 +283,9 @@ def prepare_global(root, exe):
     registered = inspect_task()
     if registered and (registered["count"] != 1 or registered["args"] != "--background" or
                        Path(registered["exe"]).name.casefold() not in {"claudeautomation.exe", "claudegate.exe"}):
-        raise RuntimeError("Имя фоновой задачи уже занято другой программой.")
+        raise RuntimeError(tr("Имя фоновой задачи уже занято другой программой.", "Another app is already using the background task name."))
     if current and not current.get("ready"):
-        raise RuntimeError("Есть незавершённая предыдущая установка. Выполни откат перед обновлением.")
+        raise RuntimeError(tr("Есть незавершённая предыдущая установка. Выполни откат перед обновлением.", "An earlier installation is incomplete. Roll it back before updating."))
     record = {"mode": "global", "ready": False, "exe": str(exe), "version": product.VERSION, "task_touched": False,
               "task_before": None, "browser_rules": [], "cookie_rules": [], "browsers": [],
               "unavailable": [], "cookies": False, "firewall": False}
@@ -300,8 +304,8 @@ def prepare_global(root, exe):
         write_state(record)
         install_task(exe)
         verify_worker(exe, global_mode=True)
-        if converting and ps(legacy_firewall_rules() + "$rules.Count", "Проверка старых правил") != "0":
-            elevated(["--remove-legacy-desktop"], "Отключение старых правил Claude Desktop")
+        if converting and ps(legacy_firewall_rules() + "$rules.Count", tr("Проверка старых правил", "Checking for legacy rules")) != "0":
+            elevated(["--remove-legacy-desktop"], tr("Отключение старых правил Claude Desktop", "Removing legacy Claude Desktop rules"))
         record["ready"] = True
         write_state(record)
         return record
@@ -317,7 +321,8 @@ def prepare_global(root, exe):
             else:
                 STATE.unlink(missing_ok=True)
         except Exception as rollback_error:
-            raise RuntimeError(f"{problem}\n\nОткат установки\n{rollback_error}") from problem
+            reason = tr("Откат установки", "Setup rollback")
+            raise RuntimeError(f"{problem}\n\n{reason}\n{rollback_error}") from problem
         raise
 
 
@@ -349,11 +354,11 @@ def initialize(root, exe):
     if current and current.get("ready") and current["exe"] == str(exe):
         return current
     if current and not current.get("ready"):
-        raise RuntimeError("Есть незавершённая настройка. Сначала выберите «Убрать правила защиты».")
+        raise RuntimeError(tr("Есть незавершённая настройка. Сначала выберите «Убрать правила защиты».", "Setup is incomplete. Disconnect the integration before trying again."))
     registered = inspect_task()
     if registered and (registered["count"] != 1 or registered["args"] != "--background" or
                        Path(registered["exe"]).name.casefold() not in {"claudeautomation.exe", "claudegate.exe"}):
-        raise RuntimeError("Другая программа уже использует задачу Claude Gate Background.")
+        raise RuntimeError(tr("Другая программа уже использует задачу Claude Gate Background.", "Another app is already using the Claude Gate Background task."))
     found, unavailable, entries = rules_for_browsers() if not current else (
         current["browsers"], current["unavailable"], [])
     previous = {"browser_rules": entries, "browsers": found, "unavailable": unavailable,
@@ -392,7 +397,8 @@ def initialize(root, exe):
             else:
                 rollback(record)
         except Exception as rollback_error:
-            raise RuntimeError(f"{initial_error}\n\nОткат также не завершился\n{rollback_error}") from initial_error
+            reason = tr("Откат также не завершился", "Rollback also failed")
+            raise RuntimeError(f"{initial_error}\n\n{reason}\n{rollback_error}") from initial_error
         raise
 
 
@@ -410,19 +416,19 @@ def rollback(record=None):
     if conflicts:
         record.update(ready=False, firewall=False, cookie_rules=[], browser_rules=conflicts)
         write_state(record)
-        raise RuntimeError("Настройки, изменённые вне Claude Gate, сохранены. Резервная копия осталась на диске.")
+        raise RuntimeError(tr("Настройки, изменённые вне Claude Gate, сохранены. Резервная копия осталась на диске.", "Settings changed outside Gate and the backup were preserved."))
     STATE.unlink(missing_ok=True)
 
 
 def set_cookies(enable):
     record = state()
     if not record or not record["ready"]:
-        raise RuntimeError("Сначала установите защиту Windows.")
+        raise RuntimeError(tr("Сначала установите защиту Windows.", "Complete Windows setup first."))
     if enable == record["cookies"]:
         return record
     if not enable:
         if apply_browser_rules(record["cookie_rules"], restore=True):
-            raise RuntimeError("Некоторые правила cookies были изменены вне программы.")
+            raise RuntimeError(tr("Некоторые правила cookies были изменены вне программы.", "Some cookie rules were changed outside Gate."))
         record.update(cookies=False, cookie_rules=[], cookie_skipped=[])
     else:
         rows, skipped = [], []
@@ -457,49 +463,51 @@ def protected_paths():
 def connection_report():
     from gate import Closed, LISTENER, TARGET, local_side, process_details, tcp_table
 
-    lines = [f"Диагностика подключения {product.NAME} {product.VERSION}"]
+    lines = [f"{tr('Диагностика подключения', 'Connection diagnostics')} · {product.NAME} {product.VERSION}"]
     record = state()
     if not record or not record.get("ready"):
-        return "\n".join([*lines, "Настройка защиты ещё не завершена."])
+        return "\n".join([*lines, tr("Настройка защиты ещё не завершена.", "Setup is incomplete.")])
     if record.get("mode") == "global":
         try:
             details = runtime.read_json(runtime.STATUS)
             fresh = details.get("mode") == "global" and 0 <= time.time() - details["time"] < 12
         except (OSError, ValueError, KeyError, TypeError):
             fresh, details = False, {}
-        lines.append("Маршрут · системный прокси v2rayN")
-        lines.append("Автопереключение · " + ("работает" if fresh else "фоновая задача не ответила"))
+        lines.append(tr("Маршрут · системный прокси v2rayN", "Route · v2rayN system proxy"))
+        lines.append(tr("Автопереключение · ", "Auto-switching · ") + (tr("работает", "ready") if fresh else tr("фоновая задача не ответила", "background task did not respond")))
         if fresh and details.get("issue"):
             lines.append(details["issue"])
         return "\n".join(lines)
     paths = protected_paths()
-    lines.append("Браузеры с правилами · " + (", ".join(path.name for path in paths) or "нет"))
+    lines.append(tr("Браузеры с правилами · ", "Browsers with rules · ") + (", ".join(path.name for path in paths) or tr("нет", "none")))
     if record.get("unavailable"):
-        lines.append("Браузеры без правил · " + ", ".join(record["unavailable"]))
+        lines.append(tr("Браузеры без правил · ", "Browsers without rules · ") + ", ".join(record["unavailable"]))
     try:
         has_desktop_rule = wfp.status()
     except OSError:
-        lines.append("Правила Claude Desktop · Windows не разрешила проверить")
+        lines.append(tr("Правила Claude Desktop · Windows не разрешила проверить", "Claude Desktop rules · Windows denied access"))
     else:
-        lines.append("Правила Claude Desktop · " + ("действуют" if has_desktop_rule else "отсутствуют"))
-    lines.append("Блокировка cookies · " + ("включена" if record.get("cookies") else "выключена"))
+        lines.append(tr("Правила Claude Desktop · ", "Claude Desktop rules · ") + (tr("действуют", "active") if has_desktop_rule else tr("отсутствуют", "missing")))
+    lines.append(tr("Блокировка cookies · ", "Cookie blocking · ") + (tr("включена", "enabled") if record.get("cookies") else tr("выключена", "disabled")))
     if runtime.PURGING.exists():
-        return "\n".join([*lines, "Обнаружена блокировка на время очистки данных."])
+        return "\n".join([*lines, tr("Обнаружена блокировка на время очистки данных.", "Data cleanup is in progress.")])
     try:
         info = runtime.read_json(runtime.STATUS)
         if time.time() - info["time"] > 18:
             raise ValueError("Stale background status")
     except (OSError, KeyError, TypeError, ValueError):
-        return "\n".join([*lines, "Фоновая задача не отвечает."])
+        return "\n".join([*lines, tr("Фоновая задача не отвечает.", "The background task is not responding.")])
     if info.get("config_error"):
-        return "\n".join([*lines, "Фоновая задача не смогла прочитать профили v2rayN или список разрешений."])
-    lines.append(f"Серверы · отмечено {info.get('selected', '—')}, прошли проверку {len(info.get('delay', {}))}")
+        return "\n".join([*lines, tr("Фоновая задача не смогла прочитать профили v2rayN или список разрешений.", "The background task could not read the v2rayN profiles or selected servers.")])
+    selected, checked = info.get("selected", "—"), len(info.get("delay", {}))
+    lines.append(tr(f"Серверы · отмечено {selected}, прошли проверку {checked}",
+                    f"Servers · {selected} selected, {checked} passed checks"))
     if info.get("selected", 0) > info.get("loaded", 0):
-        lines.append("Часть выбранных профилей изменилась или недоступна в v2rayN.")
+        lines.append(tr("Часть выбранных профилей изменилась или недоступна в v2rayN.", "Some selected profiles changed or are unavailable in v2rayN."))
     for reason, count in Counter(info.get("issues", {}).values()).items():
-        lines.append(f"{runtime.FAILURES.get(reason, 'Проверка не завершилась')} · {count}")
+        lines.append(f"{runtime.failure(reason, tr('Проверка не завершилась', 'Check did not finish'))} · {count}")
     if not info.get("active"):
-        return "\n".join([*lines, "Подходящего защищённого соединения пока нет."])
+        return "\n".join([*lines, tr("Подходящего защищённого соединения пока нет.", "No eligible protected connection is available.")])
     try:
         pids = {row.pid for row in tcp_table() if row.state == 2 and local_side(row) == LISTENER}
         if len(pids) != 1:
@@ -512,9 +520,10 @@ def connection_report():
             connection.request("HEAD", "/")
             status = connection.getresponse().status
     except ssl.SSLCertVerificationError:
-        lines.append("Claude через защищённый прокси · ошибка сертификата")
+        lines.append(tr("Claude через защищённый прокси · ошибка сертификата", "Claude through the protected proxy · certificate error"))
     except (OSError, Closed, http.client.HTTPException):
-        lines.append("Claude через защищённый прокси · нет HTTPS-ответа")
+        lines.append(tr("Claude через защищённый прокси · нет HTTPS-ответа", "Claude through the protected proxy · no HTTPS response"))
     else:
-        lines.append(f"Claude через защищённый прокси · сервер ответил HTTP {status}")
+        lines.append(tr(f"Claude через защищённый прокси · сервер ответил HTTP {status}",
+                        f"Claude through the protected proxy · HTTP {status}"))
     return "\n".join(lines)
