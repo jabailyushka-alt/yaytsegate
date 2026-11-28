@@ -11,6 +11,7 @@ import tempfile
 from zipfile import ZipFile
 
 import product
+import windows_shortcuts
 
 
 def install(zip_path, install_root):
@@ -54,39 +55,54 @@ def install(zip_path, install_root):
     return target
 
 
-def shortcut_code(executable, close_existing):
-    value = "'" + str(executable).replace("'", "''") + "'"
-    close = (
-            "foreach($old in (Get-Process -Name ClaudeGate -ErrorAction SilentlyContinue)){ "
-            "if($old.Path -and $old.Path.StartsWith($base+[IO.Path]::DirectorySeparatorChar) "
-            f"-and $old.MainWindowTitle -in @('{product.LEGACY_NAME}','{product.NAME}')){{ "
-            f"if(!$old.CloseMainWindow() -or !$old.WaitForExit(4500)){{throw 'Сначала закрой окно {product.NAME}.'}} }} }}; "
-    ) if close_existing else ""
-    return ("$ErrorActionPreference='Stop'; "
-            "$programs=[Environment]::GetFolderPath('Programs'); "
-            f"$folder=Join-Path $programs '{product.NAME}'; "
-            "[void](New-Item -ItemType Directory -Path $folder -Force); "
-            f"$exe={value}; $shell=New-Object -ComObject WScript.Shell; "
-            "$base=(Split-Path -Parent (Split-Path -Parent $exe)); "
-            + close +
-            "function Write-Link($path,$argsValue){ $link=$shell.CreateShortcut($path); "
-            "$link.TargetPath=$exe; $link.Arguments=$argsValue; $link.WorkingDirectory=(Split-Path -Parent $exe); "
-            "$link.IconLocation=$exe+',0'; $link.Save() }; "
-            f"Write-Link (Join-Path $folder '{product.NAME}.lnk') ''; "
-            f"$legacy=Join-Path $programs '{product.LEGACY_NAME}'; "
-            f"foreach($item in @(@('{product.LEGACY_NAME}',''),@('Claude Web','--open-web'))){{ "
-            "$path=Join-Path $legacy ($item[0]+'.lnk'); "
-            "if(Test-Path -LiteralPath $path){ $oldLink=$shell.CreateShortcut($path); "
-            "if($oldLink.TargetPath.StartsWith($base+[IO.Path]::DirectorySeparatorChar)){Write-Link $path $item[1]} } }")
-
-
-def shortcuts(executable, *, close_existing=True):
+def close_previous_window(executable):
+    base = str(executable.parent.parent).replace("'", "''")
+    code = (
+        "$ErrorActionPreference='Stop'; "
+        f"$base='{base}'+[IO.Path]::DirectorySeparatorChar; "
+        "foreach($old in (Get-Process -Name ClaudeGate -ErrorAction SilentlyContinue)){ "
+        "if($old.Path -and $old.Path.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) "
+        f"-and $old.MainWindowTitle -in @('{product.LEGACY_NAME}','{product.NAME}')){{ "
+        "if(!$old.CloseMainWindow() -or !$old.WaitForExit(4500)){exit 2} } }; exit 0"
+    )
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    args = base64.b64encode(shortcut_code(executable, close_existing).encode("utf-16-le")).decode("ascii")
+    args = base64.b64encode(code.encode("utf-16-le")).decode("ascii")
     result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-EncodedCommand", args],
                             capture_output=True, timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode == 2:
+        raise OSError(f"Закрой окно «{product.NAME}» и запусти установщик ещё раз.")
     if result.returncode:
-        raise OSError(f"Не удалось создать ярлыки меню «Пуск». Код Windows {result.returncode}.")
+        raise OSError(f"Проверка предыдущей версии завершилась с кодом Windows {result.returncode}.")
+
+
+def shortcuts(executable, programs):
+    folder = programs / product.NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    shortcut = folder / (product.NAME + ".lnk")
+    windows_shortcuts.write(shortcut, executable)
+    base = executable.parent.parent
+    for name, arguments in ((product.LEGACY_NAME, ""), ("Claude Web", "--open-web")):
+        legacy = programs / product.LEGACY_NAME / (name + ".lnk")
+        if legacy.is_file():
+            try:
+                old_target, _ = windows_shortcuts.read(legacy)
+                if old_target.is_relative_to(base):
+                    windows_shortcuts.write(legacy, executable, arguments)
+            except OSError:
+                continue
+    return shortcut
+
+
+def refresh_shortcuts(executable):
+    report = executable.parent.parent / "shortcut-error.txt"
+    try:
+        shortcuts(executable, windows_shortcuts.programs_folder())
+        report.unlink(missing_ok=True)
+    except OSError as error:
+        try:
+            report.write_text(str(error), encoding="utf-8")
+        except OSError:
+            pass
 
 
 def show_error(error):
@@ -124,15 +140,20 @@ def main():
         folder = install(payload, root)
         exe = folder / "ClaudeGate.exe"
         if test:
+            close_previous_window(exe)
+            shortcut = shortcuts(exe, root / "Пробное меню Пуск" / "Programs")
+            if windows_shortcuts.read(shortcut) != (exe, ""):
+                return 1
             image = root / "setup-preview.png"
             result = subprocess.run([str(exe), "--verify", str(image)], cwd=folder, timeout=35)
             return 0 if result.returncode == 0 and image.is_file() else 1
         if silent:
             result = subprocess.run([str(exe), "--apply-update"], cwd=folder, timeout=240)
             if result.returncode == 0:
-                shortcuts(exe, close_existing=False)
+                refresh_shortcuts(exe)
             return result.returncode
-        shortcuts(exe)
+        close_previous_window(exe)
+        refresh_shortcuts(exe)
         subprocess.Popen([str(exe), "--first-run"], cwd=folder)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         if not test and not silent:
