@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,6 +10,31 @@ import windows_shortcuts
 
 
 class TestShortcuts(unittest.TestCase):
+    def test_existing_installation_location_is_used_for_silent_update(self):
+        with TemporaryDirectory() as folder:
+            local_data = Path(folder)
+            state = local_data / "ClaudeNodeGate" / "installed-protection.json"
+            state.parent.mkdir()
+            exe = local_data / "Custom folder" / "app-0123456789abcdef" / "ClaudeGate.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            state.write_text(json.dumps({"ready": True, "exe": str(exe)}), encoding="utf-8")
+            installer = local_data / product.INSTALLER
+            installer.write_bytes(b"test installer")
+            digest = setup_launcher.hashlib.sha256(installer.read_bytes()).hexdigest()
+            with (patch.dict(setup_launcher.os.environ, {"LOCALAPPDATA": str(local_data)}),
+                  patch.object(setup_launcher.sys, "argv", [str(installer), "--silent-update", digest]),
+                  patch.object(setup_launcher.sys, "executable", str(installer)),
+                  patch.object(setup_launcher.sys, "frozen", True, create=True),
+                  patch.object(setup_launcher, "choose_folder") as picker,
+                  patch.object(setup_launcher, "install", return_value=exe.parent) as install,
+                  patch.object(setup_launcher.subprocess, "run") as app,
+                  patch.object(setup_launcher, "refresh_shortcuts")):
+                app.return_value.returncode = 0
+                self.assertEqual(setup_launcher.main(), 0)
+                self.assertEqual(install.call_args.args[1], exe.parent.parent)
+                picker.assert_not_called()
+
     def test_cyrillic_shortcut_and_existing_links(self):
         with TemporaryDirectory(prefix="Папка пользователя ") as folder:
             root = Path(folder)

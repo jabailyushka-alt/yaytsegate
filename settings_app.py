@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 import automatic
+import browser_cache
 import catalog
 import desktop
 import gate
@@ -123,26 +124,34 @@ def worker_status():
 
 class PrivacyWorker(QThread):
     finished_cleanup = Signal(object, str)
+    finished_cache = Signal(object, str)
     cleanup_progress = Signal(int, int, str)
 
-    def __init__(self, parent, all_sites, exceptions):
+    def __init__(self, parent, all_sites=False, exceptions=(), browser=None):
         super().__init__(parent)
         self.all_sites = all_sites
         self.exceptions = exceptions
+        self.browser = browser
 
     def run(self):
         lock = QLockFile(str(automatic.PURGING))
         lock.setStaleLockTime(0)
+        finished = self.finished_cache if self.browser else self.finished_cleanup
         if not lock.tryLock(0):
-            self.finished_cleanup.emit([], tr("Очистка уже выполняется.", "Cleanup is already running."))
+            finished.emit([], tr("Очистка уже выполняется.", "Cleanup is already running."))
             return
         try:
-            report = privacy_cleanup.clear_local(self.cleanup_progress.emit, all_sites=self.all_sites,
-                                                 exceptions=self.exceptions)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            self.finished_cleanup.emit([], tr("Очистка прервалась. Запустите её повторно после закрытия приложений.", "Cleanup stopped. Close the apps and try again."))
+            if self.browser:
+                report = browser_cache.clean(*self.browser, self.cleanup_progress.emit)
+            else:
+                report = privacy_cleanup.clear_local(self.cleanup_progress.emit, all_sites=self.all_sites,
+                                                     exceptions=self.exceptions)
+        except ValueError as error:
+            finished.emit([], str(error))
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            finished.emit([], tr("Очистка прервалась. Запустите её повторно после закрытия приложений.", "Cleanup stopped. Close the apps and try again."))
         else:
-            self.finished_cleanup.emit(report, "")
+            finished.emit(report, "")
         finally:
             lock.unlock()
 
@@ -245,6 +254,7 @@ class Window(QWidget):
                                          lambda: self.begin_cleanup(False))
         self.clear_all_cookies = menu.addAction(icon("cookie"), tr("Очистить все cookies", "Clear all cookies"),
                                                 lambda: self.begin_cleanup(True))
+        self.clear_cache = menu.addAction(icon("trash"), tr("Очистить кэш браузера", "Clear browser cache"), self.begin_cache)
         menu.addSeparator()
         self.exceptions = menu.addAction(icon("shield"), tr("Исключения", "Exceptions"), self.edit_exceptions)
         more.clicked.connect(lambda: menu.popup(more.mapToGlobal(more.rect().bottomLeft())))
@@ -334,6 +344,9 @@ class Window(QWidget):
         first = QHBoxLayout()
         first.addWidget(add_site)
         first.addWidget(add_app)
+        protect = QPushButton(tr("Защита загрузок", "Protect downloads"), objectName="quiet")
+        protect.clicked.connect(self.edit_protected_apps)
+        first.addWidget(protect)
         first.addStretch()
         layout.addLayout(first)
         actions = QHBoxLayout()
@@ -447,6 +460,53 @@ class Window(QWidget):
         items.itemDoubleClicked.connect(lambda item: launch_rule(item.data(Qt.ItemDataRole.UserRole)))
         done.clicked.connect(dialog.accept)
         redraw()
+        dialog.exec()
+
+    def edit_protected_apps(self):
+        dialog = Dialog(self)
+        dialog.setWindowTitle(tr("Защита загрузок", "Protect downloads"))
+        dialog.resize(510, 310)
+        layout = QVBoxLayout(dialog)
+        help_text = label(tr("Gate сохраняет текущий прокси, пока работают выбранные программы. Яйцетюб из стандартной папки установок защищён автоматически.",
+                             "Gate keeps the current proxy while these apps run. Yaytsatube in its default installation folder is protected automatically."), "detail")
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        entries = QListWidget()
+        layout.addWidget(entries)
+        try:
+            entries.addItems(automatic.read_json(global_mode.PROTECTED) if global_mode.PROTECTED.exists() else [])
+        except (OSError, ValueError, TypeError) as error:
+            alert(self, dialog.windowTitle(), str(error))
+            return
+        row = QHBoxLayout()
+        layout.addLayout(row)
+
+        def add():
+            path, _ = QFileDialog.getOpenFileName(dialog, tr("Выбрать приложение", "Choose an app"),
+                                                 str(Path.home()), tr("Приложения (*.exe)", "Applications (*.exe)"))
+            if path:
+                try:
+                    path = routing_rules.executable(path)
+                except (ValueError, OSError) as error:
+                    alert(dialog, dialog.windowTitle(), str(error))
+                    return
+                if not entries.findItems(path, Qt.MatchFlag.MatchFixedString):
+                    entries.addItem(path)
+
+        def save_apps():
+            try:
+                automatic.write_json(global_mode.PROTECTED, [entries.item(i).text() for i in range(entries.count())])
+            except OSError as error:
+                alert(dialog, dialog.windowTitle(), str(error))
+                return
+            dialog.accept()
+
+        for caption, handler in ((tr("Добавить", "Add"), add),
+                                 (tr("Убрать", "Remove"), lambda: entries.takeItem(entries.currentRow())),
+                                 (tr("Сохранить", "Save"), save_apps)):
+            button = QPushButton(caption)
+            button.clicked.connect(handler)
+            row.addWidget(button)
         dialog.exec()
 
     def show_connection_report(self, report):
@@ -615,15 +675,50 @@ class Window(QWidget):
         if not confirm(self, title, headline, detail + tr(" Сохрани незавершённую работу перед очисткой.", " Save your work before clearing this data."),
                        action=tr("Очистить", "Clear"), danger=True):
             return
+        self.start_cleanup(PrivacyWorker(self, all_sites, exceptions))
+
+    def begin_cache(self):
+        if self.busy():
+            return
+        title = tr("Очистить кэш браузера", "Clear browser cache")
+        try:
+            browsers = browser_cache.browsers()
+        except OSError as error:
+            alert(self, title, str(error))
+            return
+        if not browsers:
+            alert(self, title, tr("Браузеры не найдены.", "No browsers were found."))
+            return
+        dialog = Dialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setMinimumWidth(420)
+        layout = QVBoxLayout(dialog)
+        copy = label(tr("Выбери браузер и закрой его окна после окончания загрузок. Gate очистит HTTP-кэш и сохранит исключения Claude. История, cookies и пароли сохранятся.",
+                        "Choose a browser and close its windows after downloads finish. Gate clears the HTTP cache and keeps Claude exceptions. History, cookies and passwords are kept."), "detail")
+        copy.setWordWrap(True)
+        layout.addWidget(copy)
+        selection = QComboBox()
+        for browser, executable in browsers:
+            selection.addItem(browser.name, (browser, executable))
+        layout.addWidget(selection)
+        button = QPushButton(tr("Очистить", "Clear"), objectName="privacy")
+        button.clicked.connect(dialog.accept)
+        layout.addWidget(button)
+        if dialog.exec():
+            self.start_cleanup(PrivacyWorker(self, browser=selection.currentData()))
+
+    def start_cleanup(self, worker):
         self.clear_data.setEnabled(False)
         self.clear_all_cookies.setEnabled(False)
+        self.clear_cache.setEnabled(False)
         self.exceptions.setEnabled(False)
         self.undo.setEnabled(False)
         self.progress_panel.show()
         self.show_progress(0, 0, tr("Подготавливаю очистку…", "Preparing cleanup…"))
-        self.privacy_worker = PrivacyWorker(self, all_sites, exceptions)
+        self.privacy_worker = worker
         self.privacy_worker.cleanup_progress.connect(self.show_progress)
         self.privacy_worker.finished_cleanup.connect(self.cleanup_result)
+        self.privacy_worker.finished_cache.connect(self.cache_result)
         self.privacy_worker.finished.connect(self.after_cleanup)
         self.privacy_worker.start()
         self.reload()
@@ -641,9 +736,29 @@ class Window(QWidget):
     def after_cleanup(self):
         self.clear_data.setEnabled(True)
         self.clear_all_cookies.setEnabled(True)
+        self.clear_cache.setEnabled(True)
         self.exceptions.setEnabled(True)
         self.undo.setEnabled(True)
         self.reload()
+
+    def cache_result(self, result, error):
+        title = tr("Кэш браузера", "Browser cache")
+        if error:
+            self.show_progress(0, 1, tr("Очистка не завершилась", "Cleanup failed"))
+            alert(self, title, error)
+            return
+        completed, total, removed, skipped = result
+        detail = tr(f"Профилей обработано {completed} из {total}.", f"Processed {completed} of {total} profiles.")
+        if removed:
+            detail += tr(f" Удалено записей HTTP-кэша {removed}.", f" Removed {removed} HTTP cache entries.")
+        if skipped:
+            detail += tr(f" Пропущено недоступных или неизвестных записей {skipped}.",
+                         f" Skipped {skipped} unavailable or unrecognized entries.")
+        if completed < total:
+            detail += tr(" В оставшихся профилях выборочную очистку подтвердить не удалось.",
+                         " Selective cleanup could not be confirmed for the remaining profiles.")
+        self.show_progress(completed, total, detail)
+        alert(self, title, detail)
 
     def cleanup_result(self, results, error):
         if error:
@@ -871,7 +986,7 @@ def listen_for_settings(app, current_window):
     return server
 
 
-def system_tray(app):
+def system_tray(app, worker):
     tray = QSystemTrayIcon(app.windowIcon(), app)
     tray.setToolTip(product.NAME)
     menu = Menu()
@@ -889,12 +1004,43 @@ def system_tray(app):
 
     settings = menu.addAction(icon("app"), "", open_settings)
     rules = menu.addMenu(icon("rules"), "")
+    update = None
+
+    def restart_for_update():
+        pending = update
+        if pending is None or not confirm(None, product.NAME,
+                tr(f"Перезапустить Gate и установить {pending.tag[1:]}?",
+                   f"Restart Gate and install {pending.tag[1:]}?"),
+                action=tr("Перезапустить и обновить", "Restart and update")):
+            return
+        try:
+            updates.schedule(pending)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            alert(None, product.NAME, str(error))
+
+    update_action = menu.addAction("", restart_for_update)
+    update_action.setVisible(False)
+
+    def available(pending):
+        nonlocal update
+        update = pending
+        update_action.setVisible(pending is not None)
+        if pending:
+            translate_menu()
+            tray.showMessage(product.NAME,
+                             tr(f"Доступна версия {pending.tag[1:]}. Нажми, чтобы перезапустить и обновить Gate.",
+                                f"Version {pending.tag[1:]} is ready. Click to restart and update Gate."))
 
     def translate_menu():
         settings.setText(tr("Открыть настройки", "Open settings"))
         rules.setTitle(tr("Правила", "Rules"))
+        if update:
+            update_action.setText(tr(f"Перезапустить и обновить до {update.tag[1:]}",
+                                     f"Restart and update to {update.tag[1:]}"))
 
     menu.aboutToShow.connect(translate_menu)
+    tray.messageClicked.connect(restart_for_update)
+    worker.update_available.connect(available, Qt.ConnectionType.QueuedConnection)
 
     def populate_rules():
         rules.clear()
@@ -936,6 +1082,8 @@ def create_application():
 
 
 class RelayWorker(QThread):
+    update_available = Signal(object)
+
     def run(self):
         global_mode.run()
 
@@ -943,23 +1091,27 @@ class RelayWorker(QThread):
 def run_background():
     app = create_application()
     app.setQuitOnLastWindowClosed(False)
-    tray, menu = system_tray(app)
     worker = RelayWorker()
+    tray, menu = system_tray(app, worker)
     worker.finished.connect(lambda: app.exit(1), Qt.ConnectionType.QueuedConnection)
     worker.start()
-    threading.Thread(target=updates.watch, args=(Path(sys.executable).resolve(),), daemon=True).start()
+    threading.Thread(target=updates.watch, args=(Path(sys.executable).resolve(), worker.update_available.emit),
+                     daemon=True).start()
     return app.exec()
 
 
-def apply_update():
+def apply_update(*, relocating=False):
     lock = QLockFile(str(ENV / "settings.lock"))
     lock.setStaleLockTime(0)
     if automatic.PURGING.exists() or not lock.tryLock(0):
         return 2
     try:
         record = integration.state()
-        if (not record or not record.get("ready") or record.get("mode") != "global" or
-                updates.version(record.get("version", "0.0.0")) >= updates.version(product.VERSION)):
+        if not record or not record.get("ready") or (record.get("mode") != "global" and not relocating):
+            return 2
+        installed = updates.version(record.get("version", "0.0.0"))
+        incoming = updates.version(product.VERSION)
+        if installed > incoming or (installed == incoming and not relocating):
             return 2
         integration.prepare_global(ROOT, Path(sys.executable).resolve())
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -976,6 +1128,8 @@ def main():
     ENV.mkdir(parents=True, exist_ok=True)
     if args == ["--apply-update"]:
         return apply_update()
+    if args == ["--apply-install-location"]:
+        return apply_update(relocating=True)
     if len(args) == 2 and args[0] == "--open-rule":
         return open_rule(args[1])
     if args in (["--open-web"], ["--open-desktop"]):

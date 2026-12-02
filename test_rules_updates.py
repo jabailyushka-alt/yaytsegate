@@ -33,6 +33,17 @@ class TestRules(unittest.TestCase):
 
 
 class TestUpdates(unittest.TestCase):
+    def test_worker_waits_for_installation_readiness_before_startup_check(self):
+        exe = Path("ClaudeGate.exe")
+        ready = {"exe": str(exe), "ready": True}
+        checks = [{**ready, "ready": False}, ready, None]
+        with patch.object(updates, "get_update", return_value=None) as get_update, patch.object(
+                updates.time, "sleep") as sleep, patch("integration.state", side_effect=checks), patch(
+                "sys.frozen", True, create=True):
+            updates.watch(exe, lambda _: self.fail("No newer release was found"))
+        get_update.assert_called_once()
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, updates.INTERVAL])
+
     def test_update_requires_new_version_authentic_manifest_and_matching_installer(self):
         binary = b"test installer"
         key = Ed25519PrivateKey.generate()
@@ -40,24 +51,31 @@ class TestUpdates(unittest.TestCase):
         base = updates.release_base(tag)
         manifest = json.dumps({"version": tag[1:], "size": len(binary), "file": product.INSTALLER,
                                "sha256": hashlib.sha256(binary).hexdigest()}).encode()
-        data = {updates.API: json.dumps({"tag_name": tag}).encode(),
-                base + "/release.json": manifest, base + "/release.sig": key.sign(manifest),
+        data = {base + "/release.json": manifest, base + "/release.sig": key.sign(manifest),
                 base + "/" + product.INSTALLER: binary}
         with tempfile.TemporaryDirectory() as folder, patch.object(
                 product, "UPDATE_PUBLIC_KEY", key.public_key().public_bytes_raw().hex()), patch.object(
-                updates, "open_asset", side_effect=lambda url: BytesIO(data[url])):
+                updates, "latest_tag", return_value=tag) as latest, patch.object(
+                updates, "open_asset", side_effect=lambda url: BytesIO(data[url])) as fetch:
             cache = Path(folder)
-            installer, digest = updates.get_update(cache)
+            update = updates.get_update(cache)
+            installer, digest = update.installer, update.digest
             self.assertEqual(installer.read_bytes(), binary)
             self.assertEqual(digest, hashlib.sha256(binary).hexdigest())
+            fetch.reset_mock()
+            self.assertEqual(updates.get_update(cache, update), update)
+            fetch.assert_not_called()
+            installer.write_bytes(b"corrupt")
             data[base + "/" + product.INSTALLER] = b"x" * len(binary)
             with self.assertRaises(ValueError):
                 updates.get_update(cache)
-            self.assertEqual(installer.read_bytes(), binary)
+            self.assertEqual(installer.read_bytes(), b"corrupt")
+            data[base + "/" + product.INSTALLER] = binary
+            self.assertEqual(updates.get_update(cache).installer.read_bytes(), binary)
             data[base + "/release.sig"] = key.sign(manifest + b" ")
             with self.assertRaises(InvalidSignature):
                 updates.get_update(cache)
-            data[updates.API] = json.dumps({"tag_name": "v" + product.VERSION}).encode()
+            latest.return_value = "v" + product.VERSION
             self.assertIsNone(updates.get_update(cache))
 
     def test_update_urls_reject_other_hosts_and_credentials(self):

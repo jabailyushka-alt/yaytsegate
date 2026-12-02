@@ -19,6 +19,27 @@ import integration
 import routing_rules
 
 OPTIONS = gate.ENV / "global-options.json"
+PROTECTED = gate.ENV / "protected-apps.json"
+
+
+def protected_apps():
+    paths = automatic.read_json(PROTECTED) if PROTECTED.exists() else []
+    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        raise ValueError(tr("Не удалось прочитать список защищённых приложений.",
+                            "Could not read the protected apps list."))
+    default = Path(os.environ["LOCALAPPDATA"]) / "Programs/Yaytsatube/Yaytsatube.exe"
+    if default.is_file():
+        paths = [str(default), *paths]
+    rules = [routing_rules.make_rule("app", "", path, must_exist=False) for path in dict.fromkeys(paths)]
+    return rules
+
+
+def check_protected_apps():
+    active = routing_rules.processes(protected_apps())
+    if active:
+        names = ", ".join(sorted({item.name for item in active.values()}))
+        raise gate.Closed(tr(f"Прокси сохранён для работающих приложений ({names}). Дождись окончания загрузок и закрой их перед сменой сервера.",
+                             f"The proxy was kept for running apps ({names}). Let their downloads finish and close them before switching servers."))
 
 UI = r"""
 Add-Type -AssemblyName UIAutomationClient
@@ -26,24 +47,56 @@ Add-Type -AssemblyName UIAutomationTypes
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class V2rayWindow {
+ private delegate bool WindowCallback(IntPtr hwnd, IntPtr lParam);
+ [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr lParam);
+ [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxLength);
  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
+ public static IntPtr FindMainWindow(uint processId) {
+  var result = IntPtr.Zero;
+  EnumWindows(delegate(IntPtr hwnd, IntPtr ignored) {
+   uint owner;
+   GetWindowThreadProcessId(hwnd, out owner);
+   if(owner != processId) return true;
+   var title = new StringBuilder(256);
+   GetWindowText(hwnd, title, title.Capacity);
+   if(!title.ToString().StartsWith("v2rayN", StringComparison.OrdinalIgnoreCase)) return true;
+   result = hwnd;
+   return false;
+  }, IntPtr.Zero);
+  return result;
+ }
 }
 '@
 $p=Get-Process -Id $pidV2
-if(!$p.MainWindowHandle){throw $messages.window}
 $hwnd=$p.MainWindowHandle
+$hidden=$hwnd -eq [IntPtr]::Zero
+if($hidden){$hwnd=[V2rayWindow]::FindMainWindow($p.Id)}
+if($hwnd -eq [IntPtr]::Zero){throw $messages.window}
 $t=[System.Windows.Automation.AutomationElement]
-$walker=[System.Windows.Automation.TreeScope]::Descendants
-$all=[System.Windows.Automation.Condition]::TrueCondition
-$byId=[System.Windows.Automation.PropertyCondition]::new($t::AutomationIdProperty,'lstProfiles')
-$root=$t::FromHandle($hwnd)
-if(!$dry){[void][V2rayWindow]::ShowWindowAsync($hwnd,9)}
+$walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+function Children($element) {
+ if(!$element){return}
+ for($child=$walker.GetFirstChild($element);$child;$child=$walker.GetNextSibling($child)){$child}
+}
+if($hidden -or !$dry){
+ [void][V2rayWindow]::ShowWindowAsync($hwnd,9)
+}
+for($attempt=0;$attempt -lt 12;$attempt++){
+ $root=$t::FromHandle($hwnd)
+ $view=Children $root | Where-Object {$_.Current.ClassName -eq 'ProfilesView'} | Select-Object -First 1
+ $grid=Children $view | Where-Object {$_.Current.AutomationId -eq 'lstProfiles'} | Select-Object -First 1
+ if($grid){break}
+ Start-Sleep -Milliseconds 150
+}
+if(!$grid){throw $messages.grid}
 function Match-Row($grid) {
- foreach($row in $grid.FindAll($walker,$all)){
+ foreach($row in (Children $grid)){
   if($row.Current.ClassName -ne 'DataGridRow'){continue}
-  $cells=@($row.FindAll($walker,$all) | Where-Object {$_.Current.ClassName -eq 'DataGridCell'} |
+  $cells=@(Children $row | Where-Object {$_.Current.ClassName -eq 'DataGridCell'} |
    ForEach-Object {$_.Current.Name})
   if($cells.Count -ge 5 -and $cells[1] -ceq $profile.name -and $cells[2] -ieq $profile.address -and
      $cells[3] -eq $profile.port -and ($cells[4] -ieq $profile.network -or
@@ -52,19 +105,16 @@ function Match-Row($grid) {
   }
  }
 }
-$grid=$root.FindFirst($walker,$byId)
-if(!$grid){throw $messages.grid}
 $row=Match-Row $grid
-if(!$row -and !$dry){
- foreach($item in $root.FindAll($walker,$all)){
-  if($item.Current.ClassName -ne 'ListBoxItem'){continue}
-  if(@($item.FindAll($walker,$all) | Where-Object {$_.Current.Name -in @('All','Все','全部')}).Count){
+if(!$row){
+ $groups=Children $view | Where-Object {$_.Current.AutomationId -eq 'lstGroup'} | Select-Object -First 1
+ foreach($item in (Children $groups)){
+  if(@(Children $item | Where-Object {$_.Current.Name -in @('All','Все','全部')}).Count){
    $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
    Start-Sleep -Milliseconds 300
    break
   }
  }
- $grid=$root.FindFirst($walker,$byId)
  $row=Match-Row $grid
  $pattern=$null
  if(!$row -and $grid.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$pattern)){
@@ -82,7 +132,7 @@ if(!$row -and !$dry){
 if(!$row){throw $messages.row}
 if(!$dry){
  $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
- $cell=@($row.FindAll($walker,$all) | Where-Object {$_.Current.ClassName -eq 'DataGridCell' -and
+ $cell=@(Children $row | Where-Object {$_.Current.ClassName -eq 'DataGridCell' -and
       $_.Current.IsKeyboardFocusable} | Select-Object -First 1)
  if($cell.Count){$cell[0].SetFocus()}else{$grid.SetFocus()}
  if(!( [V2rayWindow]::PostMessage($hwnd,0x100,[IntPtr]13,[IntPtr]1) )){throw $messages.blocked}
@@ -226,6 +276,7 @@ def prepare(root, profile=None):
             target = select_profile(rows, approvals, priority, previous, delay)
         old = system_proxy(root)
         if target.id != previous:
+            check_protected_apps()
             switch(root, target)
         deadline = time.monotonic() + 14
         while time.monotonic() < deadline:

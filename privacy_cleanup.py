@@ -159,7 +159,7 @@ def finish_shutdown(processes):
     psutil.wait_procs(processes, timeout=3)
 
 
-def gecko_profiles(root):
+def gecko_profile_paths(root):
     profiles = configparser.ConfigParser(interpolation=None)
     profiles.read(root / "profiles.ini", encoding="utf-8-sig")
     for section in profiles:
@@ -171,7 +171,12 @@ def gecko_profiles(root):
             continue
         path = root / value if info.get("IsRelative") == "1" else Path(value)
         if path.is_absolute() and path.is_dir() and ((path / "prefs.js").exists() or (path / "times.json").exists()):
-            yield path.resolve()
+            yield path
+
+
+def gecko_profiles(root):
+    for path in gecko_profile_paths(root):
+        yield path.resolve()
 
 
 def chromium_profiles(root):
@@ -319,7 +324,7 @@ def chromium_sites(profile, domains):
 class ChromiumDataPipe:
     """Use the Chromium debugging protocol over inherited anonymous handles only."""
 
-    def __init__(self, profile):
+    def __init__(self, profile, extension=None):
         self.replies = queue.Queue()
         incoming, child_output = os.pipe()
         child_input, outgoing = os.pipe()
@@ -328,10 +333,14 @@ class ChromiumDataPipe:
             for handle in handles:
                 os.set_handle_inheritable(handle, True)
             launch = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
+            extensions = ["--disable-extensions"]
+            if extension:
+                extensions = [f"--load-extension={extension}", f"--disable-extensions-except={extension}",
+                              "--no-proxy-server"]
             self.process = subprocess.Popen(
                 [str(profile.executable), f"--user-data-dir={profile.chromium_root}",
                  f"--profile-directory={profile.folder.name}", "--headless", "--no-first-run",
-                 "--disable-background-networking", "--disable-sync", "--disable-extensions",
+                 "--disable-background-networking", "--disable-sync", *extensions,
                  "--disable-component-update", "--disable-session-crashed-bubble", "--disable-background-mode",
                  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
                  "--remote-debugging-pipe", f"--remote-debugging-io-pipes={handles[0]},{handles[1]}", "about:blank"],
@@ -423,8 +432,7 @@ def chromium_clear(profile, origins):
 
 def clean_browser(browser, exe, profiles, all_sites, exceptions, step):
     outcome = Result(browser.name, profiles=len(profiles))
-    close_windows(list(browser_processes(exe)))
-    finish_shutdown(list(browser_processes(exe)))
+    close_windows(list(browser_processes(exe)), timeout=4)
     if list(browser_processes(exe)):
         outcome.complete = False
         outcome.note = tr("Браузер остался запущен. Закройте его полностью и повторите.", "The browser is still running. Close it completely and try again.")

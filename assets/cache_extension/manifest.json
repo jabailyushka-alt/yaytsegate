@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Shtefanov Gate cache cleanup",
+  "version": "1.0.0",
+  "permissions": ["browsingData"],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxn+Rx7ZacmfX0H1uekOJ8qiB3f6l1l1sTPRnFuc7Kb6BIZ2h5ycN6g3eCHZrIhGEJ/oJopLd1rBL43VJj1zLWWn4mPca6pkGVFnxkfnGBq2bxXUIWq7ZG3PWEnrSeSIA0wx07c5u79I/jcbJZKOQsKwxZo+87YJZ71MBTh6/qlTBlP10bgr2XfVIWGFFsacyvc0061KF3MqxwBfvxTjLFU2y2uzeIKWO6Q2OiASzsSsT5Df4AhL2AMTD43OeV8bp5nqdiWg76HkH9qG006YkjPHWSNBM10rG7tV1zDTevazPtBNj35vJev2PmVm9QK5zX4swdf3j3wfd6MxYG1YkgQIDAQAB"
+}
