@@ -162,6 +162,8 @@ def select_profile(rows, approvals, priority, active, delay):
     allowed = [row for row in rows if row.approval in approvals]
     if not allowed:
         raise gate.Closed(tr("Отметь хотя бы один сервер.", "Select at least one server."))
+    # weak servers only when nothing else is ticked
+    allowed = [row for row in allowed if not getattr(row, "risk", "")] or allowed
     return min(allowed, key=lambda row: (
         row.approval != priority, delay[row.id] if delay.get(row.id, 0) > 0 else float("inf"),
         row.id != active))
@@ -271,6 +273,41 @@ def switching():
         kernel.CloseHandle(handle)
 
 
+STICKY = gate.ENV / "sticky-servers.json"
+
+
+def pinned():
+    try:
+        data = automatic.read_json(STICKY) if STICKY.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def rule_profile(rule, approvals=None):
+    """The server a rule needs: its own, or for "keep the server" the one it got first, while still ticked."""
+    if rule.profile or not getattr(rule, "keep_server", False):
+        return rule.profile
+    server = pinned().get(rule.id)
+    if server and (approvals is None or any(item[0] == server for item in approvals)):
+        return server
+    return None
+
+
+def remember(rule, server_id):
+    if server_id and getattr(rule, "keep_server", False) and not rule.profile and pinned().get(rule.id) != server_id:
+        data = pinned()
+        data[rule.id] = server_id
+        automatic.write_json(STICKY, data)
+
+
+def forget_rules(keep_ids):
+    data = pinned()
+    rest = {key: value for key, value in data.items() if key in keep_ids}
+    if rest != data:
+        automatic.write_json(STICKY, rest)
+
+
 def satisfied(server_id, profile, approvals):
     """Whether the active server already fits a rule."""
     if not server_id:
@@ -348,7 +385,8 @@ def run():
                     chosen = next(rule for rule in apps.values() if rule.id in present - seen)
                 if chosen:
                     try:
-                        active = prepare(chosen.profile, client=client)
+                        active = prepare(rule_profile(chosen, automatic.preferences()[0]), client=client)
+                        remember(chosen, active)
                         issue = ""
                     except (OSError, ValueError, KeyError, sqlite3.Error, gate.Closed) as error:
                         issue = f"{chosen.name} · {error}"

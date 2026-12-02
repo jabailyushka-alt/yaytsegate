@@ -45,6 +45,10 @@ def opening_browser(rule):
 
 
 def clean_cookies_before_open(rule):
+    if rule.isolated:
+        import site_profiles
+        site_profiles.reset(rule)  # its own profile: start it afresh
+        return
     import privacy_cleanup
     browser, executable = opening_browser(rule)
     profiles = list(dict.fromkeys(privacy_cleanup.profiles_for(browser, executable)))
@@ -93,6 +97,9 @@ def clear_site_cache(rule):
     """True when every target browser was closed and got cleaned."""
     import browser_cache
     import privacy_cleanup
+    if rule.isolated:
+        import site_profiles
+        return site_profiles.clear_cache(rule)
     policy = only(routing_rules.site_domain(rule.target), cache="clear")
     complete = True
     for browser, executable in cache_browsers(rule):

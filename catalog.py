@@ -18,6 +18,29 @@ class Profile:
     port: int
     transport: str
     approval: tuple
+    risk: str = ""
+
+
+def weak_cipher(method):
+    method = (method or "").casefold()
+    return bool(method) and not ("gcm" in method or "poly1305" in method or method.startswith("2022-"))
+
+
+def risk(kind, stream, method="", insecure=False):
+    """Why a server is weak, or "" when it is fine. kind uses v2rayN's ConfigType numbers."""
+    stream = (stream or "").casefold()
+    secured = stream in ("tls", "reality")
+    if kind in (4, 10) and not secured:
+        return tr("Без шифрования: провайдер видит, какие сайты открываются", "No encryption: your provider sees the sites you open")
+    if kind == 5 and not secured:
+        return tr("VLESS без TLS: трафик не зашифрован", "VLESS without TLS: traffic is not encrypted")
+    if kind == 1 and not secured:
+        return tr("VMess без TLS: такой трафик легко распознать", "VMess without TLS: this traffic is easy to spot")
+    if kind == 3 and weak_cipher(method):
+        return tr("Устаревшее шифрование Shadowsocks", "Outdated Shadowsocks encryption")
+    if secured and insecure:
+        return tr("Не проверяет сертификат сервера: возможна подмена", "Does not check the server certificate")
+    return ""
 
 
 def db(root):
@@ -32,8 +55,12 @@ def profile(row):
     address, port = row["Address"] or "", row["Port"]
     settings = {key: row[key] for key in row.keys() if key not in DISPLAY and key not in ("GroupName", "GroupUrl")}
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    keys = row.keys()
+    field = lambda name: row[name] if name in keys else None
+    weak = risk(field("ConfigType"), field("StreamSecurity"), field("Security"),
+                str(field("AllowInsecure") or "").casefold() in ("true", "1"))
     return Profile(row["IndexId"], row["Remarks"] or address, row["GroupName"] or "",
-                   address, port, transport, (row["IndexId"], digest))
+                   address, port, transport, (row["IndexId"], digest), weak)
 
 
 def selected(root):

@@ -37,6 +37,7 @@ from interface import (C, SCALE, WARM, Dialog, Dot, FadeStack, Frameless, Logo, 
                        icon, icon_button, px, tile, reveal, round_corners, set_scale, styled, use_theme)
 import neighbors
 import privacy_cleanup
+import privacy_guard
 import product
 import routing_rules
 import site_icons
@@ -447,6 +448,16 @@ def known_browsers(max_age=30.0):
     if time.monotonic() - BROWSERS[0] > max_age:
         BROWSERS[:] = [time.monotonic(), link_router.browsers()]
     return list(BROWSERS[1])
+
+
+def forget_site(rule, rules):
+    """No traces of a deleted site: its saved logo goes too, unless another rule still shows it."""
+    host = site_icons.host_of(rule.target)
+    if host and not any(site_icons.host_of(item.target) == host for item in rules if item.kind == "site"):
+        try:
+            site_icons.icon_path(host).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def browser_title(executable):
@@ -888,6 +899,62 @@ class Window(Frameless, QWidget):
         box.addWidget(self.firewall_row)
         box.addSpacing(px(22))
 
+        box.addWidget(label(tr("Анонимность", "Privacy"), "section"))
+        check = QPushButton(tr("Проверить утечки", "Check for leaks"), objectName="primary")
+        check.clicked.connect(self.check_leaks)
+        box.addWidget(set_row(tr("Что видят сайты", "What sites see"), tr(
+            "Страна VPN, часовой пояс, WebRTC, QUIC, IPv6 и DNS: всё, по чему можно узнать настоящий адрес",
+            "VPN country, time zone, WebRTC, QUIC, IPv6 and DNS: everything that can reveal your real address"),
+            check))
+        guarded = privacy_guard.settings()
+        self.guard_toggle = Switch()
+        self.guard_toggle.setChecked(guarded["browser_guard"])
+        self.guard_toggle.clicked.connect(self.toggle_guard)
+        box.addWidget(set_row(tr("Защита браузеров", "Browser protection"), tr(
+            "WebRTC и HTTP/3 только через VPN, чтобы сайт не узнал настоящий адрес. Браузер напишет, что им "
+            "«управляет организация», а звонки в браузере могут работать хуже. Opera не поддерживается",
+            "WebRTC and HTTP/3 only through the VPN, so a site can't learn your real address. The browser will "
+            "say it is “managed by your organization”, and calls in the browser may work worse. Opera is not "
+            "supported"), self.guard_toggle))
+        self.strict_browsers = Switch()
+        self.strict_browsers.setChecked(guarded["browser_strict"])
+        self.strict_browsers.clicked.connect(self.toggle_browser_strict)
+        box.addWidget(set_row(tr("Меньше слежки в браузерах", "Less tracking in browsers"), tr(
+            "Сторонние cookies, предзагрузка страниц, подсказки поиска, Privacy Sandbox и отправка статистики "
+            "выключены. Некоторые входы через чужие сайты могут перестать работать",
+            "Third-party cookies, page preloading, search suggestions, Privacy Sandbox and usage reports are off. "
+            "Some sign-ins through other sites may stop working"), self.strict_browsers))
+        self.windows_toggle = Switch()
+        self.windows_toggle.setChecked(guarded["windows_privacy"])
+        self.windows_toggle.clicked.connect(self.toggle_windows_privacy)
+        box.addWidget(set_row(tr("Приватность Windows", "Windows privacy"), tr(
+            "Выключает рекламный ID, скрывает от сайтов список языков системы и закрывает программам доступ к "
+            "местоположению. Если выключить, всё вернётся как было",
+            "Turns off the advertising ID, hides the system language list from sites and closes location to "
+            "apps. Turning it off puts everything back"), self.windows_toggle))
+        self.tracker_toggle = Switch()
+        self.tracker_toggle.setChecked(guarded["block_trackers"])
+        self.tracker_toggle.clicked.connect(lambda on: self.store_privacy(block_trackers=bool(on)))
+        box.addWidget(set_row(tr("Блокировать трекеры", "Block trackers"), tr(
+            "Рекламные и следящие сервисы (Google Analytics, Яндекс Метрика, пиксели соцсетей) не загрузятся. "
+            "Работает в строгом режиме",
+            "Ad and tracking services (Google Analytics, Yandex Metrica, social pixels) won't load. Works in "
+            "strict mode"), self.tracker_toggle))
+        self.links_toggle = Switch()
+        self.links_toggle.setChecked(guarded["clean_links"])
+        self.links_toggle.clicked.connect(lambda on: self.store_privacy(clean_links=bool(on)))
+        box.addWidget(set_row(tr("Чистые ссылки", "Clean links"), tr(
+            "Из ссылок, которые Яйцегейт открывает из Telegram и других программ, убираются метки слежки: "
+            "utm, fbclid, gclid, si у YouTube",
+            "Links Yaytsegate opens from Telegram and other apps lose their tracking tags: utm, fbclid, gclid, "
+            "YouTube's si"), self.links_toggle))
+        erase = QPushButton(tr("Стереть", "Erase"), objectName="quiet")
+        erase.clicked.connect(self.erase_traces)
+        box.addWidget(set_row(tr("Следы Яйцегейта", "Yaytsegate's traces"), tr(
+            "Значки и профили удалённых сайтов, результаты проверок и отчёты. Правила и настройки останутся",
+            "Logos and profiles of deleted sites, check results and reports. Rules and settings stay"), erase))
+        box.addSpacing(px(22))
+
         box.addWidget(label(tr("Браузеры", "Browsers"), "section"))
         self.default_cookies = self.action_box("cookies")
         self.default_cache = self.action_box("cache")
@@ -1092,8 +1159,11 @@ class Window(Frameless, QWidget):
             else:
                 counts = status.get("counts") or {}
                 vpn = tr("VPN на связи", "VPN connected") if status.get("upstream") else tr("VPN выключен", "VPN is off")
+                trackers = counts.get("trackers", 0)
                 self.strict_state.setText(f"{vpn} · " + tr(f"заблокировано {counts.get('block', 0)}",
-                                                          f"blocked {counts.get('block', 0)}"))
+                                                          f"blocked {counts.get('block', 0)}") +
+                                          (tr(f", из них трекеров {trackers}", f", {trackers} of them trackers")
+                                           if trackers else ""))
         firewall_info = data.get("firewall")
         self.firewall_row.setVisible(bool(strict.get("enabled")))
         if not strict.get("enabled") or firewall_info is None:
@@ -1406,7 +1476,13 @@ class Window(Frameless, QWidget):
             self.tags.append(column)
             holder = QHBoxLayout(column)
             holder.setContentsMargins(0, 0, 0, 0)
+            if row.risk:
+                weak = QLabel("!", objectName="risk")
+                weak.setToolTip(row.risk)
+                weak.setAccessibleName(row.risk)
+                holder.addWidget(weak, 0, Qt.AlignmentFlag.AlignVCenter)
             holder.addWidget(endpoint, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            holder.addStretch()
             line.addWidget(column)
             meta = OnlineIndicator()
             meta.setFixedWidth(px(58))
@@ -1658,7 +1734,9 @@ class Window(Frameless, QWidget):
 
     def remove_rule(self, rule, parent=None):
         if not confirm(parent or self, tr("Правила", "Rules"), tr(f"Удалить «{rule.name}»?", f"Delete “{rule.name}”?"),
-                       tr("Сайт снова будет открываться как обычно.", "It will open as usual again.")
+                       tr("Сайт снова будет открываться как обычно.", "It will open as usual again.") +
+                       (tr(" Его отдельный профиль браузера тоже удалится.", " Its own browser profile is deleted too.")
+                        if rule.isolated else "")
                        if rule.kind == "site" else tr("Приложение снова будет работать как обычно.",
                                                       "The app will work as usual again."),
                        action=tr("Удалить", "Delete"), danger=True):
@@ -1669,6 +1747,10 @@ class Window(Frameless, QWidget):
             domain = routing_rules.site_domain(rule.target)
             if not any(item.kind == "site" and routing_rules.site_domain(item.target) == domain for item in self.rules):
                 self.change_site(domain, remove=True)
+                forget_site(rule, self.rules)
+        import site_profiles
+        site_profiles.remove(rule.id)
+        global_mode.forget_rules({item.id for item in self.rules})
         return True
 
     def configure_rule(self, kind, existing=None):
@@ -1887,6 +1969,45 @@ class Window(Frameless, QWidget):
                     "Links to this site from any app open in this browser"))
             domain = routing_rules.site_domain(existing.target) if existing else ""
             site_policy = self.policy.site(domain) if domain else None
+
+        def switch_line(text, checked):
+            switch = Switch()
+            switch.setChecked(bool(checked))
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(wrapped(text, "desc"), 1)
+            line.addWidget(switch)
+            holder = QWidget()
+            holder.setLayout(line)
+            grid.addWidget(holder, grid.rowCount(), 0, 1, 2)
+            return switch
+
+        privacy = label(tr("Анонимность", "Privacy"), "section")
+        privacy.setContentsMargins(0, px(14), 0, 0)
+        grid.addWidget(privacy, grid.rowCount(), 0, 1, 2)
+        keep = switch_line(tr("Не менять сервер. С «любым сервером» остаётся на первом подобранном: для сайтов с "
+                              "аккаунтом вход всегда из одной страны",
+                              "Keep the server. With “any server” it stays on the first one picked, so an account "
+                              "always signs in from one country"), existing and existing.keep_server)
+        isolated = None
+        if kind == "site":
+            isolated = switch_line(tr("Отдельный профиль браузера: свои cookies и вход, трекеры не свяжут сайт с "
+                                      "остальными. В Firefox ещё и скрывает часовой пояс и отпечаток браузера",
+                                      "Own browser profile: separate cookies and sign-in, trackers can't link the "
+                                      "site to the rest. In Firefox it also hides the time zone and fingerprint"),
+                                   existing and existing.isolated)
+        if existing:
+            import leak_check
+            server = existing.profile or global_mode.pinned().get(existing.id) or self.data.get("selected")
+            known = leak_check.known_exit(server) if server else None
+            hours = leak_check.zone_mismatch(known.get("offset")) if known else 0
+            if hours:
+                warning = wrapped(tr(f"Часы компьютера отличаются от страны сервера ({known.get('country')}) на "
+                                     f"{hours} ч. Сайт может это заметить: открывай его в своём профиле Firefox.",
+                                     f"The computer's clock differs from the server's country ({known.get('country')}) "
+                                     f"by {hours} h. The site may notice: open it in its own Firefox profile."), "desc")
+                warning.setStyleSheet(f"color: {C['orange']};")
+                grid.addWidget(warning, grid.rowCount(), 0, 1, 2)
             cookies = self.action_box("cookies", "field")
             cookies.setCurrentIndex(cookies.findData(site_policy.cookies if site_policy else "keep"))
             cache = self.action_box("cache", "field")
@@ -1939,10 +2060,10 @@ class Window(Frameless, QWidget):
 
         def store_rule():
             title = name.text().strip() or state.get("title", "")
-            extra = {}
+            extra = {"keep_server": keep.isChecked()}
             if kind == "site":
-                extra = {"browser": browser.current(), "clean_before": fresh.isChecked(),
-                         "cache_days": period.currentData()}
+                extra |= {"browser": browser.current(), "clean_before": fresh.isChecked(),
+                          "cache_days": period.currentData(), "isolated": isolated.isChecked()}
             try:
                 rule = routing_rules.make_rule(kind, title, target.text(), profile.current(),
                                                existing.id if existing else None, **extra)
@@ -2421,6 +2542,121 @@ class Window(Frameless, QWidget):
             self.layout().removeWidget(old)
             shiboken6.delete(old)
 
+    def store_privacy(self, **changes):
+        try:
+            privacy_guard.update(**changes)
+        except OSError as error:
+            alert(self, product.NAME, str(error))
+
+    def toggle_guard(self, on):
+        try:
+            privacy_guard.set_guard(bool(on))
+        except OSError as error:
+            self.guard_toggle.setChecked(not on)
+            alert(self, product.NAME, str(error))
+            return
+        self.footer.setText(tr("Перезапусти браузеры, чтобы защита заработала.",
+                               "Restart your browsers for the protection to take effect.") if on else "")
+
+    def toggle_browser_strict(self, on):
+        try:
+            privacy_guard.set_strict(bool(on))
+        except OSError as error:
+            self.strict_browsers.setChecked(not on)
+            alert(self, product.NAME, str(error))
+            return
+        self.footer.setText(tr("Перезапусти браузеры, чтобы настройки заработали.",
+                               "Restart your browsers for the settings to take effect.") if on else "")
+
+    def toggle_windows_privacy(self, on):
+        try:
+            privacy_guard.set_windows(bool(on))
+        except OSError as error:
+            self.windows_toggle.setChecked(not on)
+            alert(self, product.NAME, str(error))
+
+    def erase_traces(self):
+        if not confirm(self, tr("Следы", "Traces"), tr("Стереть следы Яйцегейта?", "Erase Yaytsegate's traces?"),
+                       tr("Удалятся значки и профили браузера сайтов, которых больше нет в правилах, результаты "
+                          "проверок и отчёты. Правила и настройки останутся.",
+                          "Logos and browser profiles of sites no longer in the rules, check results and reports "
+                          "will be deleted. Rules and settings stay."), action=tr("Стереть", "Erase"), danger=True):
+            return
+        rules = list(self.rules)
+        run_task(self, lambda: privacy_guard.erase_traces(rules),
+                 lambda count, error: self.footer.setText(str(error) if error else tr(
+                     f"Стёрто: {count}", f"Erased: {count}")))
+
+    def check_leaks(self):
+        """Run the leak check off the interface thread and show what sites can see."""
+        import leak_check
+        if getattr(self, "leak_running", False):
+            return
+        self.leak_running = True
+        self.footer.setText(tr("Проверяю, что видят сайты…", "Checking what sites see…"))
+        strict = bool((self.data.get("strict") or {}).get("enabled"))
+        firewall_info = self.data.get("firewall")
+        firewall_on = bool(firewall_info and firewall_info[0] and firewall_info[1])
+        selected = self.data.get("selected")
+
+        def work():
+            import updates
+            return leak_check.run(updates.vpn_port(), selected, strict=strict, firewall=firewall_on)
+
+        def done(items, error):
+            self.leak_running = False
+            self.footer.setText("")
+            if error:
+                alert(self, tr("Проверка утечек", "Leak check"), str(error))
+                return
+            self.show_leaks(items)
+        run_task(self, work, done)
+
+    def show_leaks(self, items):
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(px(10))
+        colors = {"ok": C["green"], "warn": C["orange"], "bad": C["red"]}
+        fixes = set()
+        for state, title, detail, fix in items:
+            row = QHBoxLayout()
+            row.setSpacing(px(10))
+            dot = QLabel("●")
+            dot.setStyleSheet(f"color: {colors[state]}; font-size: 12px;")
+            row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            text = QVBoxLayout()
+            text.setSpacing(1)
+            text.addWidget(label(title, "setLabel"))
+            if detail:
+                text.addWidget(wrapped(detail, "desc"))
+            row.addLayout(text, 1)
+            column.addLayout(row)
+            if fix:
+                fixes.add(fix)
+        bad = sum(state != "ok" for state, *_ in items)
+        headline = (tr("Утечек не найдено", "No leaks found") if not bad else
+                    tr(f"Есть что улучшить: {bad}", f"Things to improve: {bad}"))
+        strict_off = not (self.data.get("strict") or {}).get("enabled")
+        fixable = [fix for fix in ("guard", "windows") if fix in fixes]
+        if "strict" in fixes and strict_off:
+            fixable.append("strict")
+        actions = [("fix", tr("Исправить", "Fix"))] if fixable else []
+        actions.append(("close", tr("Готово", "Done")))
+        choice = show_dialog(self, tr("Проверка утечек", "Leak check"), headline, "", extra=holder,
+                             actions=tuple(actions), default="fix" if fixable else "close")
+        if choice != "fix":
+            return
+        if "guard" in fixable:
+            self.guard_toggle.setChecked(True)
+            self.toggle_guard(True)
+        if "windows" in fixable:
+            self.windows_toggle.setChecked(True)
+            self.toggle_windows_privacy(True)
+        if "strict" in fixable:
+            self.strict_toggle.setChecked(True)
+            self.toggle_strict(True)
+
     def offer_firewall(self):
         """Suggest the firewall helper once setup is done, instead of hiding it in Protection."""
         import firewall
@@ -2483,7 +2719,8 @@ def open_rule(rule_id):
             raise Closed(tr("Сперва заверши настройку ", "Finish setting up ") + product.NAME + ".")
         rule = routing_rules.find(rule_id)
         client = clients.active()
-        selected = global_mode.prepare(rule.profile, client=client)
+        selected = global_mode.prepare(global_mode.rule_profile(rule, automatic.preferences()[0]), client=client)
+        global_mode.remember(rule, selected)
         if rule.kind == "site":
             if rule.clean_before:
                 import site_cleanup

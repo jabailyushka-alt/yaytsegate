@@ -131,6 +131,7 @@ class Decision:
     action: str  # "vpn", "direct" or "block"
     reason: str = ""
     rule: object = None
+    tracker: bool = False
 
 
 def site_domains(rule):
@@ -206,15 +207,26 @@ class Policy:
                 return rule
         return None
 
+    def profile(self, rule):
+        import global_mode
+        return global_mode.rule_profile(rule, self.approvals())
+
     def satisfied(self, rule):
         import global_mode
-        return global_mode.satisfied(self.selected(), rule.profile, self.approvals())
+        if not global_mode.satisfied(self.selected(), self.profile(rule), self.approvals()):
+            return False
+        global_mode.remember(rule, self.selected())  # "keep the server": the first fitting server becomes its own
+        return True
 
     def decide(self, host, exe=None):
         name = Path(exe).name.casefold() if exe else ""
         if name and name in self.cached("bypass", 5.0, lambda: set(self.bypass())):
             return Decision("direct")
         rule = self.rule_for(host, exe)
+        if rule is None and self.cached("trackers", 3.0, trackers_blocked):
+            import privacy_guard
+            if privacy_guard.is_tracker(host):
+                return Decision("block", tr("Трекер заблокирован.", "Tracker blocked."), tracker=True)
         upstream = self.upstream()
         if rule is None:
             if upstream:
@@ -233,20 +245,26 @@ class Policy:
             if self.satisfied(rule):
                 return Decision("vpn", rule=rule)
             moment, previous = self.last_switch
-            if previous and previous != rule.profile and time.monotonic() - moment < 4:
+            profile = self.profile(rule)
+            if previous and previous != profile and time.monotonic() - moment < 4:
                 return Decision("block", tr("Сервер только что переключён для другого правила.",
                                             "The server was just switched for another rule."), rule)
             try:
-                self.prepare(rule.profile)
+                self.prepare(profile)
             except Exception as error:
                 return Decision("block", tr(f"Не удалось включить сервер для «{rule.name}»: {error}",
                                             f"Could not switch the server for “{rule.name}”: {error}"), rule)
-            self.last_switch = (time.monotonic(), rule.profile)
+            self.last_switch = (time.monotonic(), profile)
             self.forget("selected", "upstream")
             if not self.satisfied(rule) or not self.upstream():
                 return Decision("block", tr("Нужный сервер не подтвердил подключение.",
                                             "The required server did not confirm the connection."), rule)
             return Decision("vpn", rule=rule)
+
+
+def trackers_blocked():
+    import privacy_guard
+    return privacy_guard.settings()["block_trackers"]
 
 
 def alive(port):
@@ -312,7 +330,7 @@ class Gate:
         self.tunnels = {}
         self.guard = threading.Lock()
         self.running = True
-        self.counts = {"vpn": 0, "direct": 0, "block": 0}
+        self.counts = {"vpn": 0, "direct": 0, "block": 0, "trackers": 0}
         self.last_block = ""
         threading.Thread(target=self.serve, daemon=True, name="strict-gate").start()
 
@@ -382,6 +400,10 @@ class Gate:
                 host, port = parts.hostname, parts.port or 80
             decision = self.policy.decide(host, self.owner(peer))
             self.counts[decision.action] += 1
+            if decision.tracker:
+                self.counts["trackers"] += 1
+                client.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                return
             if decision.action == "block":
                 self.last_block = f"{host} · {decision.reason}"
                 body = BLOCK_PAGE.format(reason=decision.reason).encode("utf-8")

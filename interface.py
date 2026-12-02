@@ -89,6 +89,7 @@ QLabel#pageTitle { font-size: 32px; font-weight: 700; font-family: "TITLE_FAMILY
 QLabel#pageSub, QLabel#muted, QLabel#detail, QLabel#desc { color: %(text2)s; }
 QLabel#pageSub { font-size: 14px; }
 QLabel#desc { font-size: 12px; }
+QLabel#risk { color: %(orange)s; font-size: 13px; font-weight: 800; padding-right: 4px; }
 QLabel#flag { color: %(text3)s; font-size: 10px; font-weight: 600; }
 QPushButton#more { border: none; border-radius: 8px; background: transparent; color: %(text2)s; padding: 0 14px;
     min-height: 38px; margin-top: 6px; font-size: 13px; }

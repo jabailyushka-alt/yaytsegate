@@ -8,7 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener, ProxyHandler
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -55,7 +55,25 @@ def open_asset(url):
     if not trusted_url(url):
         raise ValueError("Unexpected update download address.")
     request = Request(url, headers={"User-Agent": product.APP_ID + "/" + product.VERSION})
-    return build_opener(GitHubRedirects()).open(request, timeout=35)
+    port = vpn_port()
+    handlers = [GitHubRedirects()]
+    if port:  # GitHub sees the VPN's address, not the user's own
+        handlers.append(ProxyHandler({"http": f"http://127.0.0.1:{port}", "https": f"http://127.0.0.1:{port}"}))
+    return build_opener(*handlers).open(request, timeout=35)
+
+
+def vpn_port():
+    """The VPN client's local proxy port when it is up, else None (the system's own settings apply)."""
+    try:
+        import clients
+        import strict_gate
+        port = strict_gate.upstream_hint()
+        if not port:
+            client = clients.active()
+            port = client.proxy_port() if client.running else None
+        return port if isinstance(port, int) and strict_gate.alive(port) else None
+    except Exception:
+        return None
 
 
 def read_asset(url, limit):

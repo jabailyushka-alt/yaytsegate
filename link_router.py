@@ -161,23 +161,29 @@ def open_default_apps():
     os.startfile(f"ms-settings:defaultapps?registeredAppUser={product.APP_ID}")
 
 
-def browser_for(url, rules):
-    """The browser of the most specific site rule that covers this link, or None."""
+def rule_for(url, rules, *, with_browser=False):
+    """The most specific site rule that covers this link, or None."""
     import strict_gate
 
     host = (urlsplit(url).hostname or "").casefold()
     best, length = None, -1
     for rule in rules:
         browser = getattr(rule, "browser", None)
-        if rule.kind != "site" or not browser or not Path(browser).is_file():
+        if rule.kind != "site" or (with_browser and (not browser or not Path(browser).is_file())):
             continue
         domains = strict_gate.site_domains(rule)
         if strict_gate.matches(host, domains):
             own = (urlsplit(rule.target).hostname or "").casefold().removeprefix("www.")
             score = len(own) if strict_gate.matches(host, {own}) else 0
             if score > length:
-                best, length = browser, score
+                best, length = rule, score
     return best
+
+
+def browser_for(url, rules):
+    """The browser of the most specific site rule that covers this link, or None."""
+    rule = rule_for(url, rules, with_browser=True)
+    return rule.browser if rule else None
 
 
 def open_url(url):
@@ -187,7 +193,15 @@ def open_url(url):
         rules = routing_rules.load()
     except (OSError, ValueError, KeyError, TypeError):
         rules = []
+    import privacy_guard
+    if privacy_guard.settings()["clean_links"]:
+        url = privacy_guard.clean_link(url)
     browser = browser_for(url, rules) or fallback()
     if browser is None:
         raise OSError("No browser found")
+    rule = rule_for(url, rules)
+    if rule is not None and getattr(rule, "isolated", False):
+        import site_profiles
+        subprocess.Popen(site_profiles.command(browser, url, rule), close_fds=True)
+        return
     subprocess.Popen([browser, url], close_fds=True)

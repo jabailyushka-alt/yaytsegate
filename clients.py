@@ -87,6 +87,7 @@ class Server:
     transport: str
     approval: tuple
     client: str = "v2rayn"
+    risk: str = ""  # why the server is weak, "" when it is fine
 
 
 @dataclass
@@ -379,6 +380,18 @@ def scan():
 
 # ---------------------------------------------------------------- backends
 
+def clash_risk(kind, item):
+    """The same weak-server check for what a Clash API reports about a proxy."""
+    import catalog
+    numbers = {"vmess": 1, "ss": 3, "shadowsocks": 3, "socks5": 4, "socks": 4, "vless": 5, "http": 10}
+    if kind not in numbers:
+        return ""
+    stream = "tls" if item.get("tls") else ""
+    if item.get("reality-opts") or item.get("reality"):
+        stream = "reality"
+    return catalog.risk(numbers[kind], stream, str(item.get("cipher") or ""), bool(item.get("skip-cert-verify")))
+
+
 class Backend:
     family = "other"
 
@@ -436,8 +449,8 @@ class V2rayN(Backend):
 
     def servers(self):
         import catalog
-        return [Server(row.id, row.name, row.group, row.address, row.port, row.transport, row.approval)
-                for row in catalog.profiles(self.root)]
+        return [Server(row.id, row.name, row.group, row.address, row.port, row.transport, row.approval,
+                       risk=row.risk) for row in catalog.profiles(self.root)]
 
     def selected(self):
         import catalog
@@ -580,7 +593,7 @@ class Clash(Backend):
                 continue
             digest = hashlib.sha256(f"{name}\0{kind}".encode()).hexdigest()[:16]
             rows.append(Server(self.make_id(name), name, group, "", 0, kind or "proxy",
-                               (self.make_id(name), digest), self.key))
+                               (self.make_id(name), digest), self.key, clash_risk(kind, item)))
         return rows
 
     def selected(self):
