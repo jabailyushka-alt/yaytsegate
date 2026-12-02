@@ -26,8 +26,10 @@ REMOTE = ("0.0.0.0-126.255.255.255", "128.0.0.0-255.255.255.255",
 
 def sync_script():
     """PowerShell run elevated: rebuild only this app's rule group from the wanted list."""
+    import policy_sync
     remote = ",".join(f"'{item}'" for item in REMOTE)
     return (
+        policy_sync.script() +
         "$ErrorActionPreference='Stop'; "
         f"$group={integration.literal(GROUP)}; $file={integration.literal(WANTED)}; "
         f"$result={integration.literal(RESULT)}; "
@@ -87,13 +89,16 @@ def helper_state():
     try:
         output = integration.ps(
             f"$t=Get-ScheduledTask -TaskName {integration.literal(HELPER)} -TaskPath '\\' -ErrorAction SilentlyContinue; "
-            "if($t){ $t.Actions[0].Execute + '|' + $t.Principal.UserId }",
+            "if($t){ $t.Actions[0].Execute + '|' + $t.Principal.UserId + '|' + $t.Actions[0].Arguments }",
             tr("Проверка помощника брандмауэра", "Checking the firewall helper")).strip()
     except OSError:
         return "missing"
     if not output:
         return "missing"
-    execute, _sep, user = output.partition("|")
+    execute, _sep, rest = output.partition("|")
+    user, _sep, arguments = rest.partition("|")
+    if arguments.strip() != launch(sync_script())[1].strip():
+        return "old"   # an earlier version of the helper script
     wanted_host = hidden_host()
     if wanted_host and Path(execute).name.casefold() != "conhost.exe":
         return "old"

@@ -17,7 +17,7 @@ from PySide6.QtCore import QEasingCurve, QEvent, QFileInfo, QPoint, QLockFile, Q
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QFileDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QCompleter, QFileDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSystemTrayIcon, QVBoxLayout, QWidget,
@@ -437,6 +437,18 @@ class Window(Frameless, QWidget):
         side.addWidget(header)
         self.nav = []
         group = QButtonGroup(self.content)
+        self.finder = SearchField(tr("Найти настройку", "Find a setting"))
+        self.finder.setMinimumHeight(px(30))
+        self.finder_index = {}
+        completer = QCompleter([], self.finder)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.activated.connect(self.jump_to_setting)
+        self.finder.setCompleter(completer)
+        self.finder.textEdited.connect(lambda _text: self.index_settings())
+        self.finder.returnPressed.connect(lambda: self.jump_to_setting(self.finder.text()))
+        side.addWidget(self.finder)
+        side.addSpacing(px(6))
         for index, (symbol, ru, en) in enumerate(NAV):
             button = self.nav_button(symbol, tr(ru, en))
             button.setCheckable(True)
@@ -572,6 +584,7 @@ class Window(Frameless, QWidget):
         # the page below keeps room for its scroll bar on the right
         self.banner_holder.setContentsMargins(margin, px(6), margin + px(8), px(4))
         self.footer.setContentsMargins(margin, 0, margin, px(10))
+        self.finder.setVisible(not narrow)
         for tag in self.tags:
             try:
                 tag.setVisible(not narrow)
@@ -596,6 +609,34 @@ class Window(Frameless, QWidget):
         save_appearance(scale=SCALE[0])
         apply_theme(QApplication.instance())
         self.build()
+
+    def index_settings(self):
+        """Titles of every setting and section, collected once, for the search field."""
+        if self.finder_index:
+            return
+        for page_index in range(self.pages.count()):
+            for item in self.pages.widget(page_index).findChildren(QLabel):
+                text = " ".join(item.text().split())
+                if text and item.objectName() in ("setLabel", "section") and len(text) < 70 and "<" not in text:
+                    self.finder_index.setdefault(text, (page_index, item))
+        self.finder.completer().model().setStringList(sorted(self.finder_index))
+
+    def jump_to_setting(self, text):
+        self.index_settings()
+        found = self.finder_index.get(text) or next(
+            (value for key, value in self.finder_index.items() if text and text.casefold() in key.casefold()), None)
+        if not found:
+            return
+        page_index, item = found
+        self.select_page(page_index)
+        parent = item.parentWidget()
+        while parent is not None and not isinstance(parent, QScrollArea):
+            parent = parent.parentWidget()
+        if parent is not None:
+            QTimer.singleShot(250, lambda: parent.ensureWidgetVisible(item, px(40), px(160)))
+        old = item.styleSheet()
+        item.setStyleSheet(f"color: {C['blue']};")
+        QTimer.singleShot(1800, lambda: item.setStyleSheet(old))
 
     def select_page(self, index):
         self.page_index = index
@@ -842,8 +883,8 @@ class Window(Frameless, QWidget):
         text_button = QPushButton(tr("Открыть", "Open"), objectName="quiet")
         text_button.clicked.connect(lambda: guide.text_tool(self))
         box.addWidget(set_row(tr("Текст без личного", "Text without personal details"), tr(
-            "Прячет телефоны и почту, а локальная нейросеть меняет манеру письма",
-            "Hides phones and e-mail; a local AI changes the writing style"), text_button))
+            "Прячет телефоны, почту и номера карт перед публикацией",
+            "Hides phones, e-mail and card numbers before posting"), text_button))
         box.addSpacing(px(16))
 
         box.addWidget(label(tr("Очистка браузеров", "Browser cleanup"), "section"))
@@ -2496,11 +2537,31 @@ class Window(Frameless, QWidget):
             overview.queue(self, result.get("fix", []))
         QTimer.singleShot(1200, ask)
 
-    def start_guide(self):
+    def start_guide(self, resume=False):
         import guide
         self.guiding = True
+        self.offered = True   # no start-up suggestions on top of the guide and its tour
+        start = 0
+        settings = privacy_guard.settings()
+        step = settings.get("guide_step") if isinstance(settings.get("guide_step"), int) else 0
+        if resume and step > 0:
+            choice = show_dialog(self, tr("Знакомство", "Getting started"),
+                                 tr("Продолжить знакомство?", "Continue the guide?"),
+                                 tr("Ты остановился на шаге " + str(step + 1) + " из 5.",
+                                    f"You stopped at step {step + 1} of 5."),
+                                 actions=(("never", tr("Больше не предлагать", "Don't offer again")),
+                                          ("again", tr("Сначала", "From the start")),
+                                          ("go", tr("Продолжить", "Continue"))), default="go")
+            if choice == "never":
+                self.guiding = False
+                privacy_guard.update(guide_done=True)
+                return
+            if choice not in ("again", "go"):
+                self.guiding = False
+                return
+            start = step if choice == "go" else 0
         try:
-            guide.run(self)
+            guide.run(self, start)
         finally:
             self.guiding = False
 
@@ -3248,7 +3309,7 @@ def main():
     if verify:
         QTimer.singleShot(2500, lambda: app.exit(0 if window.grab().save(args[1]) else 1))
     elif args == ["--first-run"] or not privacy_guard.settings()["guide_done"]:
-        QTimer.singleShot(400, window.start_guide)
+        QTimer.singleShot(400, lambda: window.start_guide(resume=True))
     elif getattr(sys, "frozen", False) and not integration.state() and not DISABLED.exists():
         QTimer.singleShot(0, window.first_run)
     else:

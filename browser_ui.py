@@ -1,7 +1,10 @@
 """The three browsers in the window: a card per job, install on any drive, fine-tuning of the private one."""
 from PySide6.QtCore import QFileInfo, Qt, Signal
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QFileIconProvider, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QCursor, QIcon
+from PySide6.QtWidgets import (QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QLabel, QPushButton, QToolTip,
+                               QVBoxLayout, QWidget)
+
+from pathlib import Path
 
 import browser_roles
 import privacy_guard
@@ -79,7 +82,10 @@ class TierCard(QFrame):
             picker = Select()
             picker.addItem(tr("Не выбран", "Not chosen"), "")
             for name in usable:
-                picker.addItem(browser_icon(names[name]), name, name)
+                good, reason = browser_roles.advice(self.tier.key, name)
+                text = name + (tr(" · рекомендуем", " · recommended") if good and name == self.tier.browser else "")
+                picker.addItem(browser_icon(names[name]), text, name)
+                picker.setItemData(picker.count() - 1, reason, Qt.ItemDataRole.ToolTipRole)
             picker.setCurrentIndex(max(0, picker.findData(chosen if chosen in names else "")))
             picker.activated.connect(lambda _index, picker=picker: self.assign(picker.currentData()))
             self.controls.addWidget(picker, 0, Qt.AlignmentFlag.AlignRight)
@@ -94,14 +100,13 @@ class TierCard(QFrame):
             line.setSpacing(px(6))
             drive_pick = None
             if suggested.any_folder:
-                drive_pick = Select()
-                found_drives = browser_roles.drives()
-                for root, free in found_drives:
-                    drive_pick.addItem(icon("download"), f"{root[:2]} · {free} " + tr("ГБ", "GB"), root)
-                best = best_drive(found_drives)
-                if best:
-                    drive_pick.setCurrentIndex(max(0, drive_pick.findData(best)))
-                drive_pick.setToolTip(tr("Диск для установки", "Drive to install to"))
+                best = best_drive(browser_roles.drives())
+                start = browser_roles.folder_for(suggested.name, best) or ""
+                drive_pick = QPushButton(icon("download"), self.short(start) if start else
+                                         tr("Папка по умолчанию", "Default folder"), objectName="quiet")
+                drive_pick.setProperty("folder", start)
+                drive_pick.setToolTip(tr("Куда установить. Нажми, чтобы выбрать папку", "Where to install. Click to pick a folder"))
+                drive_pick.clicked.connect(lambda: self.pick_folder(drive_pick, suggested.name))
                 line.addWidget(drive_pick)
             button = QPushButton(tr(f"Установить {suggested.name}", f"Install {suggested.name}"), objectName="primary")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -111,6 +116,18 @@ class TierCard(QFrame):
             self.controls.addLayout(line)
         if not usable and not suggested:
             self.controls.addWidget(label(tr("Нет подходящего", "None available"), "desc"))
+
+    @staticmethod
+    def short(path):
+        return path if len(path) <= 28 else path[:3] + "…" + path[-22:]
+
+    def pick_folder(self, button, name):
+        folder = QFileDialog.getExistingDirectory(self.owner, tr("Куда установить", "Install to"),
+                                                  button.property("folder") or str(Path.home()))
+        if folder:
+            folder = str(Path(folder) / name) if Path(folder).name != name else str(Path(folder))
+            button.setProperty("folder", folder)
+            button.setText(self.short(folder))
 
     def assign(self, name):
         exe = dict(self.found).get(name) if name else None
@@ -124,7 +141,7 @@ class TierCard(QFrame):
     def install(self, suggested, button, drive_pick):
         button.setEnabled(False)
         button.setText(tr("Устанавливаю…", "Installing…"))
-        location = browser_roles.folder_for(suggested.name, drive_pick.currentData()) if drive_pick else None
+        location = (drive_pick.property("folder") or None) if drive_pick else None
 
         def finished(found, error):
             if error:

@@ -149,7 +149,7 @@ SHARE_TAGS = {"youtube.com": {"si", "pp", "feature"}, "youtu.be": {"si", "featur
 DEFAULTS = {"browser_guard": False, "browser_strict": False, "windows_privacy": False,
             "block_trackers": False, "clean_links": True, "private_browser": "", "daily_browser": "", "stealth_browser": "",
             "private_options": {}, "guide_done": False, "light": False, "local_ai": False,
-            "warn_risks": True}
+            "warn_risks": True, "guide_step": 0}
 
 
 def settings():
@@ -331,12 +331,22 @@ def remove_guard(root=POLICIES):
     remove_level("guard", root)
 
 
+def _routed(change, allow_prompt=True):
+    """Policies are read-only without administrator rights: changes go through the helper (see policy_sync)."""
+    import policy_sync
+    return policy_sync.run(change, allow_prompt)
+
+
 def set_guard(on, root=POLICIES):
+    if root == POLICIES:
+        return _routed(lambda mirror: set_guard(on, mirror))
     apply_level("guard", root) if on else remove_level("guard", root)
     update(browser_guard=bool(on))
 
 
 def set_strict(on, root=POLICIES):
+    if root == POLICIES:
+        return _routed(lambda mirror: set_strict(on, mirror))
     apply_level("strict", root) if on else remove_level("strict", root)
     update(browser_strict=bool(on))
     sync_private(root)
@@ -351,6 +361,8 @@ def private_levels():
 def sync_private(root=POLICIES):
     """Write the private browser's options for that browser only, and take them off every other one.
     Levels share some values, so the guard and the strict level are put back afterwards."""
+    if root == POLICIES:
+        return _routed(lambda mirror: sync_private(mirror))
     import browser_roles
     data = settings()
     had_any = any(any(level_status(level, root).values()) for level in private_levels()
@@ -387,6 +399,8 @@ def private_applied(root=POLICIES):
 
 def set_roles(root=POLICIES, **changes):
     """private_browser, daily_browser (browser names) and private_options {option: bool}."""
+    if root == POLICIES:
+        return _routed(lambda mirror: set_roles(mirror, **changes))
     update(**changes)
     sync_private(root)
 
@@ -418,6 +432,8 @@ def _policy_path(name, root):
 
 def forget_old(root=POLICIES):
     """Remove values earlier versions wrote that are no longer used."""
+    if root == POLICIES:
+        return _routed(lambda mirror: forget_old(mirror), allow_prompt=False)
     path = root + "\\" + FIREFOX
     try:
         with _key(path, write=True) as key:
@@ -432,6 +448,8 @@ def forget_old(root=POLICIES):
 def set_blocker(name, on, root=POLICIES):
     """Install (or take back) the ad blocker in this browser through its own ExtensionSettings policy.
     Only the entry Yaytsegate added is ever removed. Returns True when it is in place."""
+    if root == POLICIES:
+        return _routed(lambda mirror: set_blocker(name, on, mirror))
     if name not in UBLOCK:
         return False
     ident, entry = UBLOCK[name]

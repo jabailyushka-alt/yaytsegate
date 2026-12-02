@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 import browser_roles
 import browser_ui
@@ -19,7 +19,7 @@ import privacy_tools
 import product
 import strict_gate
 from i18n import language, tr
-from interface import C, Dialog, Select, Switch, px, spy_egg
+from interface import C, Dialog, FadeStack, Switch, animations_enabled, px, spy_egg
 from widgets import alert, label, run_task, set_row, show_dialog, wrapped
 
 def russian():
@@ -29,9 +29,10 @@ def russian():
 # ------------------------------------------------------------------ the guide
 
 class Guide(Dialog):
-    def __init__(self, window):
+    def __init__(self, window, start=0):
         super().__init__(window)
         self.app_window = window
+        self.reached_end = False
         self.setWindowTitle(tr("Знакомство", "Getting started"))
         self.setMinimumWidth(px(560))
         self.resize(px(600), px(620))
@@ -39,7 +40,7 @@ class Guide(Dialog):
         body = self.content()
         body.setContentsMargins(px(28), 0, px(28), px(22))
         body.setSpacing(px(14))
-        self.stack = QStackedWidget()
+        self.stack = FadeStack()
         body.addWidget(self.stack, 1)
         self.pages = [self.welcome(), self.vpn(), self.browsers(guarded), self.protection(guarded), self.finish()]
         for page in self.pages:
@@ -60,6 +61,8 @@ class Guide(Dialog):
         body.addLayout(row)
         self.tour_after = False
         self.go(0)
+        if 0 < start < len(self.pages):
+            self.go(start)
 
     # pages
     def page(self, title, text):
@@ -99,10 +102,12 @@ class Guide(Dialog):
         column.addStretch()
         return page
 
-    def vpn(self):
+    def vpn_state(self):
         data = self.app_window.data or {}
         found = data.get("clients") or []
         current = data.get("client")
+        if not data:
+            return tr("Ищу программу VPN…", "Looking for your VPN app…")
         if current is not None:
             state = tr(f"Нашёл: {current.name} — {current.status()}.", f"Found: {current.name}, {current.status()}.")
         elif found:
@@ -112,6 +117,10 @@ class Guide(Dialog):
                        "серверы и запусти — Яйцегейт найдёт её сам.",
                        "No VPN app found yet. Install v2rayN, Hiddify or Clash Verge, add your servers and start "
                        "it: Yaytsegate will find it.")
+        return state
+
+    def vpn(self):
+        state = self.vpn_state()
         page, column = self.page(tr("Шаг 1. Программа VPN", "Step 1. Your VPN app"), tr(
             "Яйцегейт не заменяет VPN, а управляет твоей программой VPN. Серверы берутся из неё.\n\n"
             "Что сделать:\n"
@@ -126,8 +135,12 @@ class Guide(Dialog):
         note = QFrame(objectName="card")
         line = QVBoxLayout(note)
         line.setContentsMargins(px(12), px(10), px(12), px(10))
-        line.addWidget(wrapped(state, "bannerText"))
+        self.vpn_note = wrapped(state, "bannerText")
+        line.addWidget(self.vpn_note)
         column.addWidget(note)
+        self.vpn_timer = QTimer(self, interval=1000)
+        self.vpn_timer.timeout.connect(lambda: self.vpn_note.setText(self.vpn_state()))
+        self.vpn_timer.start()
         column.addStretch()
         return page
 
@@ -162,11 +175,6 @@ class Guide(Dialog):
                     "фоновая часть отдаёт память Windows. Защита от утечек та же.",
                     "Less disk and memory: no big tracker list (a short built-in one stays), the background part "
                     "hands memory back to Windows. Leak protection is the same."), settings["light"]),
-                ("local_ai", tr("Локальная нейросеть", "Local AI"), tr(
-                    "Меняет стиль письма прямо на компьютере. Занимает около 3 ГБ на диске и 3 ГБ памяти, "
-                    "пока работает. Можно поставить и позже.",
-                    "Changes your writing style right on the computer. Takes about 3 GB of disk and 3 GB of "
-                    "memory while working. You can add it later."), settings["local_ai"]),
                 ("strict", tr("Строгий режим", "Strict mode"), tr(
                     "Сайты из правил открываются только через VPN. Отвалился VPN — они просто не грузятся, "
                     "а не открываются с настоящего адреса.",
@@ -215,13 +223,18 @@ class Guide(Dialog):
             self.accept()
             return
         index = max(0, min(len(self.pages) - 1, index + step))
-        self.stack.setCurrentIndex(index)
+        self.stack.show_page(index)
+        try:
+            privacy_guard.update(guide_step=index)
+        except OSError:
+            pass
         self.counter.setText(tr(f"{index + 1} из {len(self.pages)}", f"{index + 1} of {len(self.pages)}"))
         self.back.setVisible(index > 0)
         self.skip.setVisible(index < len(self.pages) - 1)
         self.next.setText(tr("Начать", "Start") if index == 0 else tr("Применить", "Apply") if index == 3 else
                           tr("Показать", "Show me") if index == len(self.pages) - 1 else tr("Далее", "Next"))
         if index == len(self.pages) - 1:
+            self.reached_end = True
             self.skip.setVisible(False)
             self.back.setText(tr("Закрыть", "Close"))
             self.back.clicked.disconnect()
@@ -237,9 +250,8 @@ class Guide(Dialog):
         if on["windows"] != current["windows_privacy"]:
             window.windows_toggle.setChecked(on["windows"])
             window.toggle_windows_privacy(on["windows"])
-        if on["light"] != current["light"] or on["local_ai"] != current["local_ai"]:
-            window.store_privacy(light=on["light"], local_ai=on["local_ai"])
-        self.want_ai = on["local_ai"] and not privacy_tools.models_ready()
+        if on["light"] != current["light"]:
+            window.store_privacy(light=on["light"])
         if on["light"]:
             import filter_lists
             filter_lists.drop()
@@ -255,20 +267,19 @@ class Guide(Dialog):
         window.refresh_browsers()
 
 
-def run(window):
-    """Show the guide; afterwards the tour, then the one-time Windows setup when it hasn't been done."""
-    guide = Guide(window)
+def run(window, start=0):
+    """Show the guide; afterwards the tour, then the one-time Windows setup when it hasn't been done.
+    A guide closed half-way is offered again from the same step next time."""
+    guide = Guide(window, start)
     guide.exec()
     try:
-        privacy_guard.update(guide_done=True)
+        privacy_guard.update(guide_done=guide.reached_end)
     except OSError:
         pass
 
     def setup():
         if not integration.state() and not getattr(window, "setting_up", False):
             window.first_run(strict_default=getattr(window, "guide_strict", True))
-        if getattr(guide, "want_ai", False):
-            QTimer.singleShot(600, lambda: text_tool(window))
     if guide.tour_after:
         Tour(window, finished=setup).start()
     else:
@@ -302,7 +313,7 @@ class Tour(QWidget):
         self.counter = label("", "desc")
         row.addWidget(self.counter)
         row.addStretch()
-        self.close_button = QPushButton(tr("Хватит", "Done"), objectName="quiet")
+        self.close_button = QPushButton(tr("Пропустить", "Skip"), objectName="quiet")
         self.close_button.clicked.connect(self.stop)
         self.back = QPushButton(tr("Назад", "Back"), objectName="quiet")
         self.back.clicked.connect(lambda: self.show_step(self.index - 1))
@@ -341,10 +352,8 @@ class Tour(QWidget):
                 "Нажми, когда VPN включён: покажу, что видят сайты, и предложу исправить проблемы.",
                 "Press it with the VPN on: you'll see what sites see and get fixes for problems.")),
             (lambda: w.photo_button, 3, tr("Фото и текст", "Photos and text"), tr(
-                "Перед отправкой убери из фото место съёмки и камеру, а из текста — телефоны, почту и манеру "
-                "письма (локальной нейросетью).",
-                "Before sharing, strip the place and camera from photos, and phones, e-mail and writing style "
-                "from text (with a local AI).")),
+                "Перед отправкой убери из фото место съёмки и камеру, а из текста — телефоны и почту.",
+                "Before sharing, strip the place and camera from photos, and phones and e-mail from text.")),
             (lambda: w.help_button, None, tr("Гайд", "Guide"), tr(
                 "Этот гайд можно открыть снова в любой момент.", "Open this guide again any time.")),
         ]
@@ -377,7 +386,23 @@ class Tour(QWidget):
             self.show_step(self.index - 1)
 
     def mousePressEvent(self, event):
-        event.accept()   # the dimmed window doesn't take clicks while the tour runs
+        event.accept()   # the dimmed part doesn't take clicks; the highlighted places do (see the mask)
+
+    def fade_bubble(self):
+        if not animations_enabled():
+            return
+        from PySide6.QtCore import QEasingCurve, QPropertyAnimation
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+        effect = QGraphicsOpacityEffect(self.bubble)
+        self.bubble.setGraphicsEffect(effect)
+        fade = QPropertyAnimation(effect, b"opacity", self.bubble)
+        fade.setDuration(260)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        fade.finished.connect(lambda: self.bubble.setGraphicsEffect(None))
+        self.bubble._fade = fade
+        fade.start()
 
     def show_step(self, index):
         if index >= len(self.steps):
@@ -403,8 +428,10 @@ class Tour(QWidget):
             if parent is not None:
                 parent.ensureWidgetVisible(target, px(40), px(120))
         self.current = target
+        self.whole_page = page is not None and target in getattr(self.app_window, "nav", [])
         self.setFocus()
         QTimer.singleShot(260, self.place)   # after the page fade and scrolling
+        QTimer.singleShot(260, self.fade_bubble)
 
     def place(self):
         if not self.isVisible():
@@ -419,12 +446,23 @@ class Tour(QWidget):
                 self.target = QRect()
         except RuntimeError:
             self.target = QRect()
+        self.extra = QRect()
+        if getattr(self, "whole_page", False) and not self.target.isNull():
+            pages = self.app_window.pages
+            self.extra = QRect(pages.mapTo(self.app_window, QPoint(0, 0)), pages.size())
+        if not self.extra.isNull():   # the card sits under the sidebar's buttons, next to the shown tab
+            self.bubble.setFixedWidth(max(px(226), min(px(320), self.extra.left() - px(20))))
+        else:
+            self.bubble.setFixedWidth(px(320))
         self.bubble.adjustSize()
         size = self.bubble.sizeHint()
-        width, height = self.bubble.width(), size.height()
+        width = self.bubble.width()
+        height = max(size.height(), self.bubble.layout().totalHeightForWidth(width))
         area = self.rect().adjusted(px(12), px(12), -px(12), -px(12))
         if self.target.isNull():
             x, y = area.center().x() - width // 2, area.center().y() - height // 2
+        elif not self.extra.isNull():   # a whole tab is shown: the card waits under the sidebar's buttons
+            x, y = area.left(), area.bottom() - height
         elif self.target.right() + px(16) + width <= area.right():
             x, y = self.target.right() + px(16), self.target.center().y() - height // 2
         elif self.target.bottom() + px(12) + height <= area.bottom():
@@ -434,6 +472,12 @@ class Tour(QWidget):
         x = max(area.left(), min(x, area.right() - width))
         y = max(area.top(), min(y, area.bottom() - height))
         self.bubble.setGeometry(x, y, width, height)
+        from PySide6.QtGui import QRegion
+        region = QRegion(self.rect())
+        for hole in (self.target, self.extra):
+            if not hole.isNull():
+                region = region.subtracted(QRegion(hole.adjusted(px(3), px(3), -px(3), -px(3))))
+        self.setMask(region)   # clicks inside the highlighted places reach the window
         self.raise_()
         self.update()
 
@@ -442,14 +486,15 @@ class Tour(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         shade = QPainterPath()
         shade.addRect(QRectF(self.rect()))
-        if not self.target.isNull():
+        holes = [rect for rect in (self.target, getattr(self, "extra", QRect())) if not rect.isNull()]
+        for rect in holes:
             hole = QPainterPath()
-            hole.addRoundedRect(QRectF(self.target), px(8), px(8))
+            hole.addRoundedRect(QRectF(rect), px(8), px(8))
             shade = shade.subtracted(hole)
         painter.fillPath(shade, QColor(0, 0, 0, 150))
-        if not self.target.isNull():
-            painter.setPen(QPen(QColor(C["blue"]), 2))
-            painter.drawRoundedRect(QRectF(self.target), px(8), px(8))
+        painter.setPen(QPen(QColor(C["blue"]), 2))
+        for rect in holes:
+            painter.drawRoundedRect(QRectF(rect), px(8), px(8))
         painter.end()
 
 
@@ -507,11 +552,9 @@ class TextTool(Dialog):
         headline = label(tr("Текст без личного", "Text without personal details"), "big")
         body.addWidget(headline)
         body.addWidget(wrapped(tr(
-            "Вставь текст перед публикацией. «Убрать личное» заменит почту, телефоны, карты, IP и ники. "
-            "«Переписать» перескажет текст локальной нейросетью, чтобы автора нельзя было узнать по стилю. "
+            "Вставь текст перед публикацией: почта, телефоны, номера карт, IP и ники заменятся. "
             "Текст не уходит из компьютера.",
-            "Paste text before posting. “Remove personal” replaces e-mail, phones, cards, IPs and handles. "
-            "“Rewrite” retells it with a local AI so the author can't be recognised by style. "
+            "Paste text before posting: e-mail, phones, card numbers, IPs and handles get replaced. "
             "The text never leaves the computer."), "muted"))
         self.source = QPlainTextEdit()
         self.source.setPlaceholderText(tr("Твой текст", "Your text"))
@@ -520,19 +563,10 @@ class TextTool(Dialog):
         scrub = QPushButton(tr("Убрать личное", "Remove personal"), objectName="primary")
         scrub.clicked.connect(self.scrub)
         row.addWidget(scrub)
-        self.model = Select()
-        row.addWidget(self.model)
-        self.rewrite_button = QPushButton(tr("Переписать", "Rewrite"), objectName="quiet")
-        self.rewrite_button.clicked.connect(self.rewrite)
-        row.addWidget(self.rewrite_button)
         row.addStretch()
         body.addLayout(row)
         self.status = wrapped("", "desc")
         body.addWidget(self.status)
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(False)
-        self.progress.hide()
-        body.addWidget(self.progress)
         self.result = QPlainTextEdit()
         self.result.setReadOnly(True)
         self.result.setPlaceholderText(tr("Результат", "Result"))
@@ -543,99 +577,13 @@ class TextTool(Dialog):
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.result.toPlainText()))
         bottom.addWidget(copy)
         body.addLayout(bottom)
-        self.models = None
-        QTimer.singleShot(0, self.look_for_ai)
-
-    def look_for_ai(self):
-        def finished(models, _error):
-            self.models = models
-            self.model.clear()
-            if models is None:
-                self.model.addItem(tr("Нейросеть не найдена", "No local AI"), None)
-                self.rewrite_button.setText(tr("Установить нейросеть", "Install local AI"))
-            elif not models:
-                self.model.addItem(privacy_tools.SUGGESTED_MODEL, None)
-                self.rewrite_button.setText(tr("Скачать модель (~2 ГБ)", "Download model (~2 GB)"))
-            else:
-                for name in models:
-                    self.model.addItem(name, name)
-                self.rewrite_button.setText(tr("Переписать", "Rewrite"))
-        run_task(self, privacy_tools.models, finished)
 
     def scrub(self):
         text, found = privacy_tools.scrub(self.source.toPlainText(), russian())
         self.result.setPlainText(text)
         total = sum(found.values())
         self.status.setText(tr(f"Заменено: {total}.", f"Replaced: {total}.") if total else
-                            tr("Ничего личного не нашёл. Имена и места ищет только нейросеть.",
-                               "Nothing personal found. Only the AI finds names and places."))
-
-    def rewrite(self):
-        if self.models is None:
-            self.install_ollama()
-            return
-        if not self.models:
-            self.pull()
-            return
-        text = self.source.toPlainText().strip()
-        if not text:
-            return
-        model = self.model.currentData()
-        first, _found = privacy_tools.scrub(text, russian())
-        self.rewrite_button.setEnabled(False)
-        self.status.setText(tr("Нейросеть переписывает текст… это может занять минуту.",
-                               "The AI is rewriting the text… this may take a minute."))
-
-        def finished(result, error):
-            self.rewrite_button.setEnabled(True)
-            if error:
-                self.status.setText(str(error))
-                return
-            self.result.setPlainText(result)
-            self.status.setText(tr("Готово. Перечитай: нейросеть может ошибаться.",
-                                   "Done. Read it through: the AI can make mistakes."))
-        run_task(self, lambda: privacy_tools.rewrite(first, model, russian()), finished)
-
-    def install_ollama(self):
-        if show_dialog(self, tr("Нейросеть", "Local AI"), tr("Установить Ollama?", "Install Ollama?"), tr(
-                "Ollama — бесплатная программа, которая запускает нейросети прямо на компьютере, без интернета "
-                "и без отправки текста куда-либо. Ставится через winget (около 1 ГБ), потом понадобится скачать "
-                "модель (около 2 ГБ).",
-                "Ollama is a free app that runs AI models right on your computer, offline, without sending text "
-                "anywhere. Installed with winget (about 1 GB); then a model is downloaded (about 2 GB)."),
-                actions=(("cancel", tr("Отмена", "Cancel")), ("yes", tr("Установить", "Install"))),
-                default="yes") != "yes":
-            return
-        offer = browser_roles.Offer("Ollama", "Ollama.Ollama", "tool", "", "", "https://ollama.com")
-        self.rewrite_button.setEnabled(False)
-        self.status.setText(tr("Устанавливаю Ollama…", "Installing Ollama…"))
-
-        def finished(_result, error):
-            self.rewrite_button.setEnabled(True)
-            self.status.setText(str(error) if error else tr("Ollama установлена.", "Ollama is installed."))
-            QTimer.singleShot(4000, self.look_for_ai)
-        run_task(self, lambda: browser_roles.install(offer), finished)
-
-    def pull(self):
-        model = privacy_tools.SUGGESTED_MODEL
-        self.rewrite_button.setEnabled(False)
-        self.progress.setRange(0, 1000)
-        self.progress.setValue(0)
-        self.progress.show()
-        self.status.setText(tr(f"Скачиваю модель {model}…", f"Downloading {model}…"))
-        relay = Relay(self)
-        relay.moved.connect(lambda value: self.progress.setValue(value))
-
-        def report(fraction, _status):
-            if fraction is not None:
-                relay.moved.emit(int(fraction * 1000))
-
-        def finished(_result, error):
-            self.rewrite_button.setEnabled(True)
-            self.progress.hide()
-            self.status.setText(str(error) if error else tr("Модель скачана.", "The model is ready."))
-            self.look_for_ai()
-        run_task(self, lambda: privacy_tools.pull(model, report), finished)
+                            tr("Ничего личного не нашёл.", "Nothing personal found."))
 
 
 def text_tool(window):

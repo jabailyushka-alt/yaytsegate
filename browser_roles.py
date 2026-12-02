@@ -69,7 +69,7 @@ class Tier:
 
 TIERS = (
     Tier("daily", "Firefox", ("Firefox", "Chrome", "Edge", "Brave", "Vivaldi", "Яндекс Браузер", "Opera")),
-    Tier("private", "Brave", ("Brave", "LibreWolf", "Mullvad Browser", "Firefox", "Chrome", "Edge", "Vivaldi")),
+    Tier("private", "Brave", ("Brave", "LibreWolf", "Mullvad Browser")),
     Tier("stealth", "Tor Browser", ("Tor Browser", "Mullvad Browser")),
 )
 
@@ -77,13 +77,32 @@ TIERS = (
 def tier_text(key):
     """(title, one line) for a tier, in the current language."""
     return {
-        "daily": (tr("Каждый день", "Every day"),
+        "daily": (tr("Повседневный", "Everyday"),
                   tr("Почта, соцсети, YouTube под своими аккаунтами", "Mail, social networks, YouTube with your accounts")),
-        "private": (tr("Приватно", "Private"),
+        "private": (tr("Приватный", "Private"),
                     tr("Поиск и сайты без аккаунтов. Всегда инкогнито", "Searches and sites without accounts. Always incognito")),
-        "stealth": (tr("Максимально скрытно", "Maximum stealth"),
+        "stealth": (tr("Максимально скрытный", "Maximum stealth"),
                     tr("Через сеть Tor: медленно, но почти не отследить", "Through Tor: slow, but nearly untraceable")),
     }[key]
+
+
+def advice(tier, name):
+    """(recommended, short reason) for a browser in this role."""
+    notes = {
+        "daily": {"Firefox": (True, tr("Рекомендуем: открытый код, мало телеметрии", "Recommended: open source, little telemetry")),
+                  "Brave": (True, tr("Хорошо: сам блокирует рекламу", "Good: blocks ads by itself")),
+                  "Vivaldi": (True, tr("Подходит", "Fits")),
+                  "Chrome": (False, tr("Подходит, но Google видит много", "Fits, but Google sees a lot")),
+                  "Edge": (False, tr("Подходит, но Microsoft видит много", "Fits, but Microsoft sees a lot")),
+                  "Яндекс Браузер": (False, tr("Не рекомендуем: много данных уходит Яндексу", "Not recommended: a lot goes to Yandex")),
+                  "Opera": (False, tr("Не рекомендуем: закрытый код, много телеметрии", "Not recommended: closed, much telemetry"))},
+        "private": {"Brave": (True, tr("Рекомендуем: защита от отпечатка и рекламы из коробки", "Recommended: fingerprint and ad protection built in")),
+                    "Mullvad Browser": (True, tr("Отлично: одинаковый отпечаток у всех, как в Tor", "Great: everyone looks the same, like Tor")),
+                    "LibreWolf": (True, tr("Хорошо: Firefox без телеметрии", "Good: Firefox without telemetry"))},
+        "stealth": {"Tor Browser": (True, tr("Рекомендуем: сеть Tor, лучший уровень скрытности", "Recommended: the Tor network, the best stealth")),
+                    "Mullvad Browser": (True, tr("Хорошо, но без сети Tor", "Good, but without the Tor network"))},
+    }
+    return notes.get(tier, {}).get(name, (False, ""))
 
 
 def offer(name):

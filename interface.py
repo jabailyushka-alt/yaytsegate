@@ -964,6 +964,7 @@ class Select(QPushButton):
     def __init__(self, style="select"):
         super().__init__(objectName=style)
         self.entries = []
+        self.hints = {}
         self.index = -1
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setIconSize(QSize(px(16), px(16)))
@@ -985,6 +986,7 @@ class Select(QPushButton):
 
     def clear(self):
         self.entries.clear()
+        self.hints.clear()
         self.index = -1
         self.setText("")
         self.setIcon(QIcon())
@@ -995,8 +997,14 @@ class Select(QPushButton):
     def itemText(self, index):
         return self.entries[index][1]
 
-    def itemData(self, index):
+    def itemData(self, index, role=None):
+        if role is not None:
+            return self.hints.get(index)
         return self.entries[index][2]
+
+    def setItemData(self, index, value, _role=None):
+        """A hint shown when the pointer rests on this choice."""
+        self.hints[index] = value
 
     def findData(self, data):
         return next((i for i, entry in enumerate(self.entries) if entry[2] == data), -1)
@@ -1040,11 +1048,14 @@ class Select(QPushButton):
         menu.setMinimumWidth(max(self.width(), px(180)))
         for index, (item_icon, text, _data) in enumerate(self.entries):
             action = menu.addAction(item_icon or QIcon(), text)
+            if self.hints.get(index):
+                action.setToolTip(self.hints[index])
             if index == self.index:
                 font = action.font()
                 font.setWeight(font.Weight.DemiBold)
                 action.setFont(font)
             action.triggered.connect(lambda _checked=False, index=index: self.choose(index))
+        menu.setToolTipsVisible(True)
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + px(4))))
 
     def choose(self, index):

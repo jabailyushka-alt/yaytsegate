@@ -90,10 +90,40 @@ def discover():
         "LibreWolf": "LibreWolf/librewolf.exe", "Mullvad Browser": "Mullvad/MullvadBrowser/Release/mullvadbrowser.exe",
         "Tor Browser": "Tor Browser/Browser/firefox.exe",
     }
+    places = []
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "USERPROFILE"):
+        if os.environ.get(env):
+            places += [Path(os.environ[env]), Path(os.environ[env]) / "Desktop"]
+    for letter in "CDEFGH":   # browsers installed to another drive
+        root = Path(f"{letter}:\\")
+        places += [root, root / "Program Files", root / "Browsers"]
     for browser in KNOWN:
         if browser.name in folders and browser.name not in browsers:
-            for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "USERPROFILE"):
-                if os.environ.get(env):
-                    for place in (Path(os.environ[env]), Path(os.environ[env]) / "Desktop"):
-                        add(place / folders[browser.name], known=browser)
+            for place in places:
+                add(place / folders[browser.name], known=browser)
+    for target in shortcut_targets():
+        if any(item.exe == target.name.casefold() for item in KNOWN):
+            add(target)
     return list(browsers.values())
+
+
+def shortcut_targets():
+    """Executables behind Start menu and desktop shortcuts (finds browsers installed anywhere)."""
+    import windows_shortcuts
+    folders = [Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+               Path(os.environ.get("ProgramData", "C:/ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+               Path.home() / "Desktop", Path(os.environ.get("PUBLIC", "C:/Users/Public")) / "Desktop"]
+    found = []
+    for folder in folders:
+        try:
+            links = list(folder.glob("*.lnk")) + list(folder.glob("*/*.lnk"))
+        except OSError:
+            continue
+        for link in links:
+            try:
+                target = windows_shortcuts.read(link)[0]
+            except Exception:
+                continue
+            if target:
+                found.append(Path(target))
+    return found
