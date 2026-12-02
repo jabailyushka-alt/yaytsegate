@@ -28,7 +28,7 @@ import global_mode
 from gate import Closed, ENV, ROOT
 import integration
 from i18n import set_language, tr
-from interface import ACCENT, MUTED, STYLE, TEXT, WARM, Dialog, Menu, OnlineIndicator, icon, icon_button, reveal
+from interface import ACCENT, MUTED, STYLE, TEXT, WARM, Dialog, Mascots, Menu, OnlineIndicator, icon, icon_button, reveal
 import privacy_cleanup
 import product
 import updates
@@ -195,6 +195,7 @@ class Window(QWidget):
         title.setToolTip(f"{product.NAME} {product.VERSION}")
         top.addWidget(title)
         top.addStretch()
+        top.addWidget(Mascots())
         open_web = icon_button("rules", tr("Правила", "Rules"), tr("Правила", "Rules"), style="action")
         open_web.clicked.connect(self.edit_rules)
         top.addWidget(open_web)

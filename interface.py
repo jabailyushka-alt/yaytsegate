@@ -1,10 +1,12 @@
 """Visual styles and small line icons for the Windows interface."""
 from functools import lru_cache
+from math import sin, tau
 import os
+from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QDialog, QLabel, QMenu, QPushButton
+from PySide6.QtWidgets import QDialog, QLabel, QMenu, QPushButton, QWidget
 
 TEXT = "#eceae6"
 MUTED = "#aaa79f"
@@ -94,6 +96,46 @@ class Menu(QMenu):
     def showEvent(self, event):
         super().showEvent(event)
         reveal(self)
+
+
+class Mascots(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(106, 58)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        sheet = QPixmap(str(Path(__file__).with_name("assets") / "mascots.png"))
+        self.sprites = (sheet.copy(258, 5, 512, 717), sheet.copy(1361, 6, 565, 715))
+        self.motion = QVariantAnimation(self)
+        self.motion.setStartValue(0.0)
+        self.motion.setEndValue(1.0)
+        self.motion.setDuration(2400)
+        self.motion.setLoopCount(-1)
+        self.motion.valueChanged.connect(lambda _: self.update())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if animations_enabled():
+            self.motion.start()
+
+    def hideEvent(self, event):
+        self.motion.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        phase = self.motion.currentValue() or 0.0
+        for index, sprite in enumerate(self.sprites):
+            if sprite.isNull():
+                continue
+            hop = sin(tau * (phase + index / 2))
+            width = 46 * sprite.width() / sprite.height()
+            painter.save()
+            painter.translate(30 + 43 * index, 51 - 5 * max(hop, 0))
+            painter.rotate(9 * hop)
+            painter.drawPixmap(QRectF(-width / 2, -46, width, 46), sprite, QRectF(sprite.rect()))
+            painter.restore()
+        painter.end()
 
 
 class IconButton(QPushButton):

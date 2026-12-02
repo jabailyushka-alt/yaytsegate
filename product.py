@@ -1,7 +1,7 @@
 """Release identity shared by the application and the setup program."""
 NAME = "Штефанов Gate"
 LEGACY_NAME = "Claude Gate"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 REPOSITORY = "brlk33/shtefanov-gate"
 INSTALLER = "ShtefanovGateSetup.exe"
 UPDATE_PUBLIC_KEY = "2dab97aeb59203d31c924a31bf800433573c3557e6231fe0c9780a0934705214"
