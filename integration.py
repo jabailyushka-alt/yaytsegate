@@ -40,9 +40,10 @@ def ps(code, stage=None):
     }
     exit 0
     """
-    encoded = base64.b64encode(full.encode("utf-16-le")).decode("ascii")
+    # The code goes through standard input: long scripts don't fit on a command line (32K characters).
+    reader = "[Console]::InputEncoding=[Text.Encoding]::UTF8; $c=[Console]::In.ReadToEnd(); Invoke-Expression $c"
     try:
-        result = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        result = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-Command", reader], input=full,
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=53,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired as error:

@@ -280,6 +280,8 @@ def run(window, start=0):
     def setup():
         if not integration.state() and not getattr(window, "setting_up", False):
             window.first_run(strict_default=getattr(window, "guide_strict", True))
+        else:
+            window.offer_admin()
     if guide.tour_after:
         Tour(window, finished=setup).start()
     else:
@@ -307,7 +309,9 @@ class Tour(QWidget):
         self.title = label("", "setLabel")
         self.title.setWordWrap(True)
         self.text = wrapped("", "desc")
-        column.addWidget(self.title)
+        head = QHBoxLayout()
+        head.addWidget(self.title, 1)
+        column.addLayout(head)
         column.addWidget(self.text)
         row = QHBoxLayout()
         self.counter = label("", "desc")
@@ -315,11 +319,13 @@ class Tour(QWidget):
         row.addStretch()
         self.close_button = QPushButton(tr("Пропустить", "Skip"), objectName="quiet")
         self.close_button.clicked.connect(self.stop)
+        head.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignTop)
         self.back = QPushButton(tr("Назад", "Back"), objectName="quiet")
         self.back.clicked.connect(lambda: self.show_step(self.index - 1))
         self.next = QPushButton(tr("Далее", "Next"), objectName="primary")
         self.next.clicked.connect(lambda: self.show_step(self.index + 1))
-        for button in (self.close_button, self.back, self.next):
+        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        for button in (self.back, self.next):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             row.addWidget(button)
         column.addLayout(row)

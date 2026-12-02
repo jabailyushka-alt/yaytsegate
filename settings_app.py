@@ -2537,6 +2537,31 @@ class Window(Frameless, QWidget):
             overview.queue(self, result.get("fix", []))
         QTimer.singleShot(1200, ask)
 
+    def offer_admin(self):
+        """Ask once per start for the administrator helper when it is missing or outdated:
+        browser settings and the firewall need it."""
+        if getattr(self, "admin_offered", False) or "--verify" in sys.argv or not integration.state():
+            return
+        self.admin_offered = True
+        import firewall
+
+        def checked(state, error):
+            if error or state == "ok" or not self.isVisible():
+                return
+            if not confirm(self, tr("Права администратора", "Administrator rights"),
+                           tr("Разрешить Яйцегейту настраивать браузеры и брандмауэр?",
+                              "Let Yaytsegate set up browsers and the firewall?"),
+                           tr("Windows разрешает менять настройки браузеров и брандмауэра только администратору. "
+                              "Яйцегейт поставит маленького помощника — Windows спросит один раз. Нажми «Да».",
+                              "Windows lets only an administrator change browser and firewall settings. Yaytsegate "
+                              "installs a small helper; Windows asks once. Press “Yes”."),
+                           action=tr("Разрешить", "Allow")):
+                return
+            run_task(self, firewall.install_helper,
+                     lambda _r, failure: alert(self, product.NAME, str(failure)) if failure else
+                     self.footer.setText(tr("Готово: помощник установлен.", "Done: the helper is installed.")))
+        run_task(self, firewall.helper_state, checked)
+
     def start_guide(self, resume=False):
         import guide
         self.guiding = True
@@ -3313,7 +3338,7 @@ def main():
     elif getattr(sys, "frozen", False) and not integration.state() and not DISABLED.exists():
         QTimer.singleShot(0, window.first_run)
     else:
-        QTimer.singleShot(1800, lambda: window.offer_firewall())
+        QTimer.singleShot(1500, window.offer_admin)
     code = app.exec()
     window.snapshot.stop()
     for task in list(TASKS):

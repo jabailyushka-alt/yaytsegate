@@ -76,12 +76,23 @@ def encoded(code):
 
 
 def elevated(code, stage):
-    """Run PowerShell code with administrator rights: one UAC prompt."""
-    program, arguments = launch(code)
-    integration.ps(
-        f"$p=Start-Process -FilePath {integration.literal(program)} -Verb RunAs -Wait -PassThru "
-        f"-WindowStyle Hidden -ArgumentList {integration.literal(arguments)}; "
-        "if($p.ExitCode){ throw ('exit '+$p.ExitCode) }", stage)
+    """Run PowerShell code with administrator rights: one UAC prompt.
+    The code is passed as a file: encoded twice it would not fit on a command line."""
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="yg-admin-"))
+    script = folder / "run.ps1"
+    script.write_text("$ErrorActionPreference='Stop'; " + code, encoding="utf-8-sig")
+    arguments = f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}"'
+    host = hidden_host()
+    program, arguments = (str(host), f'--headless "{integration.PS}" {arguments}') if host else         (str(integration.PS), arguments)
+    try:
+        integration.ps(
+            f"$p=Start-Process -FilePath {integration.literal(program)} -Verb RunAs -Wait -PassThru "
+            f"-WindowStyle Hidden -ArgumentList {integration.literal(arguments)}; "
+            "if($p.ExitCode){ throw ('exit '+$p.ExitCode) }", stage)
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def helper_state():
