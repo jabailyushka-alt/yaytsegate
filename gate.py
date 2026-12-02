@@ -14,35 +14,72 @@ import product
 V2RAY_NAME = "v2rayN.exe"
 ENV = product.data_dir()
 V2RAY_PATH = ENV / "v2ray-path.txt"
-OLD_ROOT = Path(r"D:\Program Files2rayN")
+COMMON_FOLDERS = ("Program Files/v2rayN", "Program Files (x86)/v2rayN", "Programs/v2rayN", "v2rayN",
+                  "Soft/v2rayN", "Tools/v2rayN")
 
 
-def find_v2ray():
-    candidates = []
+def candidates():
     try:
-        candidates.append(Path(V2RAY_PATH.read_text(encoding="utf-8")))
+        yield Path(V2RAY_PATH.read_text(encoding="utf-8").strip())
     except OSError:
         pass
     for process in psutil.process_iter(["name"]):
         if (process.info["name"] or "").casefold() == V2RAY_NAME.casefold():
             try:
-                candidates.append(Path(process.exe()).parent)
+                yield Path(process.exe()).parent
             except psutil.Error:
                 pass
-    candidates.extend([OLD_ROOT, *(Path(os.environ.get(folder, "")) / "v2rayN"
-                                  for folder in ("ProgramFiles", "LOCALAPPDATA", "ProgramFiles(x86)"))])
-    for root in candidates:
+    for folder in ("ProgramFiles", "LOCALAPPDATA", "ProgramFiles(x86)", "APPDATA"):
+        if os.environ.get(folder):
+            yield Path(os.environ[folder]) / "v2rayN"
+    if os.environ.get("LOCALAPPDATA"):
+        yield Path(os.environ["LOCALAPPDATA"]) / "Programs" / "v2rayN"
+    for letter in "CDEFG":
+        drive = Path(f"{letter}:/")
+        if drive.exists():
+            for relative in COMMON_FOLDERS:
+                yield drive / relative
+
+
+def find_v2ray():
+    for root in candidates():
         if valid_v2ray(root):
+            remember(root)
             return root
-    return OLD_ROOT
+    return Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "v2rayN"
+
+
+def remember(root):
+    try:
+        if V2RAY_PATH.is_file() and V2RAY_PATH.read_text(encoding="utf-8").strip() == str(root):
+            return
+        V2RAY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        V2RAY_PATH.write_text(str(root), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def valid_v2ray(root):
-    return root.is_absolute() and all((root / name).is_file() for name in
-                                     (V2RAY_NAME, "guiConfigs/guiNDB.db", "bin/xray/xray.exe"))
+    try:
+        return root.is_absolute() and all((root / name).is_file() for name in
+                                         (V2RAY_NAME, "guiConfigs/guiNDB.db"))
+    except OSError:
+        return False
 
 
-ROOT = find_v2ray()
+_root = None
+
+
+def root():
+    """The v2rayN folder, looked up again whenever the remembered one disappears."""
+    global _root, ROOT
+    if _root is None or not valid_v2ray(_root):
+        _root = find_v2ray()
+        ROOT = _root
+    return _root
+
+
+ROOT = root()
 
 
 class Closed(Exception):
@@ -71,6 +108,18 @@ def tcp_table():
 
 def local_side(row):
     return socket.inet_ntoa(struct.pack("<I", row.local)), socket.ntohs(row.local_port & 65535)
+
+
+def remote_side(row):
+    return socket.inet_ntoa(struct.pack("<I", row.remote)), socket.ntohs(row.remote_port & 65535)
+
+
+def connection_owner(peer, server):
+    """Process id of a local TCP client connected from `peer` to our `server` address."""
+    for row in tcp_table():
+        if row.state == 5 and local_side(row) == peer and remote_side(row) == server:
+            return row.pid
+    return None
 
 
 def process_details(pid):

@@ -22,6 +22,18 @@ class Rule:
     name: str
     target: str
     profile: str | None = None
+    browser: str | None = None
+    clean_before: bool = False  # delete the site's cookies before opening it from Yaytsegate
+    cache_days: int = 0         # clear the site's browser cache every N days (0: never)
+
+
+CACHE_PERIODS = (0, 1, 3, 7, 30)
+
+
+def site_domain(target):
+    """youtube.com for https://www.youtube.com/watch: the domain whose cookies and cache belong to a site."""
+    name = (urlsplit(target if "://" in target else "https://" + target).hostname or "").casefold().strip(".")
+    return name[4:] if name.startswith("www.") else name
 
 
 def website(value):
@@ -50,7 +62,8 @@ def executable(value, *, must_exist=True):
     return str(path)
 
 
-def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True):
+def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True, browser=None, clean_before=False,
+              cache_days=0):
     if kind == "site":
         target = website(target)
     elif kind == "app":
@@ -58,10 +71,16 @@ def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True):
     else:
         raise ValueError(tr("Неизвестный тип правила.", "Unknown rule type."))
     rule_id = id or uuid4().hex
+    if kind != "site" or not isinstance(browser, str) or not browser.casefold().endswith(".exe"):
+        browser = None
     if not re.fullmatch(r"[a-z0-9-]{1,64}", rule_id) or (profile is not None and not isinstance(profile, str)):
         raise ValueError(tr("Некорректные параметры правила.", "Invalid rule settings."))
     fallback = urlsplit(target).hostname if kind == "site" else Path(target).stem
-    return Rule(rule_id, kind, name.strip() or fallback, target, profile or None)
+    if kind != "site":
+        clean_before, cache_days = False, 0
+    cache_days = cache_days if isinstance(cache_days, int) and cache_days in CACHE_PERIODS else 0
+    return Rule(rule_id, kind, name.strip() or fallback, target, profile or None, browser, bool(clean_before),
+                cache_days)
 
 
 def load():
@@ -71,7 +90,8 @@ def load():
     if not isinstance(data, list):
         raise ValueError(tr("Не удалось прочитать список правил.", "Could not read the rules."))
     return [make_rule(item["kind"], item["name"], item["target"], item.get("profile"), item["id"],
-                      must_exist=False) for item in data]
+                      must_exist=False, browser=item.get("browser"), clean_before=item.get("clean_before") is True,
+                      cache_days=item.get("cache_days", 0)) for item in data]
 
 
 def save(rules):

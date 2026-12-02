@@ -5,3 +5,4 @@ Windows/
 *.pem
 release.json
 release.sig
+selftest-report.txt

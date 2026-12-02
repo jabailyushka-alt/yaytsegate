@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Яйцегейт brand mark in the Яйца Клауд style: the white egg on a gradient tile,
+       with a short, thick antenna that stays well inside the tile so it reads at small sizes. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset=".55" stop-color="#ff7a45"/>
+      <stop offset="1" stop-color="#f2477b"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".24"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="228" fill="url(#bg)"/>
+  <rect x="32" y="32" width="960" height="960" rx="228" fill="url(#sheen)"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round">
+    <path d="M506 396 L556 300" stroke-width="50"/>
+    <path d="M554.2 196.3 A90 90 0 0 1 651.7 278.2" stroke-width="40"/>
+    <path d="M548.9 136.6 A150 150 0 0 1 711.4 272.9" stroke-width="40"/>
+  </g>
+  <circle cx="562" cy="286" r="50" fill="#fff"/>
+  <path fill="#fff" fill-rule="evenodd"
+        d="M486 380C380 380 284 542 284 674c0 126 90 228 202 228s202-102 202-228C688 542 592 380 486 380z
+           M486 600a72 72 0 1 1 0 144a72 72 0 1 1 0-144z"/>
+</svg>

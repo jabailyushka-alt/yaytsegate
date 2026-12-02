@@ -1,4 +1,4 @@
-"""Select an existing v2rayN profile using its own Windows interface."""
+"""Switch servers in the chosen proxy client and run the background loop."""
 from i18n import tr
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -8,12 +8,12 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-import subprocess
 import time
 import winreg
 
 import automatic
 import catalog
+import clients
 import gate
 import integration
 import product
@@ -35,7 +35,22 @@ def protected_apps():
     return rules
 
 
+def protecting_downloads():
+    """Off by default: a rule's server wins over running downloads."""
+    try:
+        return bool(OPTIONS.exists() and automatic.read_json(OPTIONS).get("protect_downloads"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def set_protecting_downloads(enabled):
+    options = automatic.read_json(OPTIONS) if OPTIONS.exists() else {}
+    automatic.write_json(OPTIONS, {**options, "protect_downloads": bool(enabled)})
+
+
 def check_protected_apps():
+    if not protecting_downloads():
+        return
     active = routing_rules.processes(protected_apps())
     if active:
         names = ", ".join(sorted({item.name for item in active.values()}))
@@ -146,7 +161,7 @@ if(!$dry){
 def select_profile(rows, approvals, priority, active, delay):
     allowed = [row for row in rows if row.approval in approvals]
     if not allowed:
-        raise gate.Closed(tr("Отметь хотя бы один сервер v2rayN.", "Select at least one v2rayN server."))
+        raise gate.Closed(tr("Отметь хотя бы один сервер.", "Select at least one server."))
     return min(allowed, key=lambda row: (
         row.approval != priority, delay[row.id] if delay.get(row.id, 0) > 0 else float("inf"),
         row.id != active))
@@ -177,16 +192,25 @@ def switch(root, row, *, dry=False):
         raise gate.Closed(tr("v2rayN не подтвердил команду выбора сервера.", "v2rayN did not confirm the server selection."))
 
 
-def system_proxy(root):
+def local_port():
+    """Port of the client's own local proxy: learned by the strict gate, else the system proxy."""
+    import strict_gate
+    learned = strict_gate.upstream_hint()
+    if learned:
+        return learned
     from browser_setup import INET
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET) as key:
         if winreg.QueryValueEx(key, "ProxyEnable")[0] != 1:
             raise gate.Closed(tr("В v2rayN нужно включить «Установить системный прокси».", "Enable Set system proxy in v2rayN."))
         setting = str(winreg.QueryValueEx(key, "ProxyServer")[0])
-    match = re.search(r"(?:^|;)(?:https=)?(?:127\.0\.0\.1|localhost):(\d+)(?:;|$)", setting, re.I)
+    match = re.search(r"(?:^|;)(?:https?=)?(?:127\.0\.0\.1|localhost):(\d+)(?:;|$)", setting, re.I)
     if not match:
         raise gate.Closed(tr("Системный прокси Windows не указывает на локальный порт v2rayN.", "The Windows system proxy does not point to a local v2rayN port."))
-    local = ("127.0.0.1", int(match[1]))
+    return int(match[1])
+
+
+def system_proxy(root):
+    local = ("127.0.0.1", local_port())
     for row in gate.tcp_table():
         if row.state == 2 and gate.local_side(row) == local:
             binary, _ = gate.process_details(row.pid)
@@ -221,7 +245,7 @@ def clean_browser_before_web():
     if not profiles:
         raise gate.Closed(tr("У браузера не найдены профили, в которых можно безопасно очистить cookies.", "No supported profiles were found for this browser."))
     result = privacy_cleanup.clean_browser(browser, executable, profiles,
-                                           privacy_cleanup.cookie_exceptions(), lambda *_: None)
+                                           privacy_cleanup.load_policy(), lambda *_: None)
     if not result.complete:
         raise gate.Closed(result.note or tr("Очистка cookies не завершилась.", "Cookie cleanup did not finish."))
 
@@ -247,52 +271,45 @@ def switching():
         kernel.CloseHandle(handle)
 
 
-def prepare(root, profile=None):
+def satisfied(server_id, profile, approvals):
+    """Whether the active server already fits a rule."""
+    if not server_id:
+        return False
+    if profile:
+        return server_id == profile
+    return not approvals or any(item[0] == server_id for item in approvals)
+
+
+def prepare(profile=None, *, client=None):
+    """Make the chosen client use the rule's server and return that server's id."""
     with switching():
-        rows = catalog.profiles(root)
+        client = client or clients.active()
+        if not client.running:
+            client.launch()
+            client.wait_ready()
+        rows = client.servers()
         approvals, priority = automatic.preferences()
-        if not approvals:
-            raise gate.Closed(tr("Отметь хотя бы один сервер v2rayN.", "Select at least one v2rayN server."))
-        if not gate.v2ray_running(root):
-            subprocess.Popen([str(root / gate.V2RAY_NAME)], cwd=root)
-            deadline = time.monotonic() + 12
-            while time.monotonic() < deadline:
-                try:
-                    system_proxy(root)
-                    break
-                except (OSError, gate.Closed):
-                    time.sleep(.25)
-        previous = catalog.selected(root)
-        with catalog.db(root) as db:
-            try:
-                delay = dict(db.execute("SELECT IndexId,Delay FROM ProfileExItem WHERE Delay>0"))
-            except sqlite3.OperationalError:
-                delay = {}
+        previous = client.selected()
         if profile:
-            matching = [row for row in rows if row.id == profile and row.approval in approvals]
+            matching = [row for row in rows if row.id == profile]
             if not matching:
-                raise gate.Closed(tr("Профиль этого правила уже недоступен. Проверь галочки v2rayN.", "The rule's profile is unavailable. Check the selected v2rayN servers."))
+                raise gate.Closed(tr("Сервер этого правила недоступен. Проверь список серверов.",
+                                     "The rule's server is unavailable. Check the server list."))
             target = matching[0]
         else:
-            target = select_profile(rows, approvals, priority, previous, delay)
-        old = system_proxy(root)
+            if not approvals:
+                if previous:
+                    return previous
+                raise gate.Closed(tr("Отметь хотя бы один сервер.", "Select at least one server."))
+            target = select_profile(rows, approvals, priority, previous, client.delays())
         if target.id != previous:
             check_protected_apps()
-            switch(root, target)
-        deadline = time.monotonic() + 14
-        while time.monotonic() < deadline:
-            try:
-                if catalog.selected(root) == target.id:
-                    route = system_proxy(root)
-                    if (target.id == previous or route.pid != old.pid):
-                        return target.id
-            except (OSError, ValueError, gate.Closed):
-                pass
-            time.sleep(.25)
-        raise gate.Closed(tr("v2rayN не подтвердил смену профиля. Проверь активный сервер в его окне.", "v2rayN did not confirm the change. Check the active server in v2rayN."))
+            client.select(target)
+        return target.id
 
 
 def run():
+    import strict_gate
     seen = set()
     issue = ""
     user32 = ctypes.WinDLL("user32")
@@ -300,11 +317,24 @@ def run():
     user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     previous_foreground = None
     initial = True
+    keeper = strict_gate.Keeper()
     while True:
         active = None
         focused = None
+        client_name = ""
         try:
-            active = catalog.selected(gate.ROOT)
+            keeper.tick()
+        except Exception as error:  # the gate must never stop the worker loop
+            issue = tr("Строгий режим: ", "Strict mode: ") + str(error)
+        try:
+            import site_cleanup
+            site_cleanup.tick()
+        except Exception:  # scheduled cache cleanup is best effort
+            pass
+        try:
+            client = clients.active()
+            client_name = client.name
+            active = client.selected() if client.running else None
             apps = routing_rules.processes(routing_rules.load())
             present = {rule.id for rule in apps.values()}
             foreground = wintypes.DWORD()
@@ -318,15 +348,20 @@ def run():
                     chosen = next(rule for rule in apps.values() if rule.id in present - seen)
                 if chosen:
                     try:
-                        active = prepare(gate.ROOT, chosen.profile)
+                        active = prepare(chosen.profile, client=client)
                         issue = ""
                     except (OSError, ValueError, KeyError, sqlite3.Error, gate.Closed) as error:
                         issue = f"{chosen.name} · {error}"
             initial = False
             seen, previous_foreground = present, focused
+            if keeper.issue:
+                issue = keeper.issue
+            elif issue.startswith(tr("Строгий режим: ", "Strict mode: ")):
+                issue = ""
         except (OSError, ValueError, KeyError, sqlite3.Error, gate.Closed) as error:
             issue = str(error)
             previous_foreground = focused
         automatic.write_json(automatic.STATUS, {"time": time.time(), "mode": "global", "active": active,
-                                                "pid": os.getpid(), "issue": issue})
+                                                "client": client_name, "pid": os.getpid(), "issue": issue,
+                                                "strict": keeper.snapshot()})
         time.sleep(.55)

@@ -103,13 +103,85 @@ def save_exceptions(domains):
     automatic.write_json(COOKIE_EXCEPTIONS, sorted({normalize_exception(item) for item in domains}))
 
 
-def partition_scope(value, domains):
-    if not isinstance(value, str):
-        return False
+def partition_hosts(value):
+    if not isinstance(value, str) or not value:
+        return []
     clean = unquote(value)
-    if related(host(clean), domains):
-        return True
-    return any(related(match, domains) for match in re.findall(r"\(https?,([^,()]+)(?:,[^()]*)?\)", clean))
+    hosts = [host(clean)] if host(clean) else []
+    return hosts + re.findall(r"\(https?,([^,()]+)(?:,[^()]*)?\)", clean)
+
+
+def partition_scope(value, domains):
+    return any(related(item, domains) for item in partition_hosts(value))
+
+
+# ---------------------------------------------------------------- per-site cleanup rules
+
+CLEANUP_RULES = ENV / "cleanup-rules.json"
+ACTIONS = ("clear", "keep")
+
+
+@dataclass(frozen=True)
+class SiteRule:
+    domain: str
+    cookies: str = "keep"
+    cache: str = "keep"
+
+
+@dataclass(frozen=True)
+class CleanupPolicy:
+    """What to delete: the most specific matching site rule wins, otherwise the default."""
+    cookies: str = "clear"
+    cache: str = "clear"
+    sites: tuple = ()
+
+    def site(self, name):
+        if not isinstance(name, str):
+            return None
+        name = name.casefold().strip(".")
+        best = None
+        for rule in self.sites:
+            if (name == rule.domain or name.endswith("." + rule.domain)) and (
+                    best is None or len(rule.domain) > len(best.domain)):
+                best = rule
+        return best
+
+    def removes(self, kind, name, partition=None):
+        rule = self.site(name)
+        if rule is None:
+            rule = next((found for found in map(self.site, partition_hosts(partition)) if found), None)
+        return (getattr(rule, kind) if rule else getattr(self, kind)) == "clear"
+
+    def domains(self, kind, action):
+        return tuple(rule.domain for rule in self.sites if getattr(rule, kind) == action)
+
+
+def as_policy(value):
+    if isinstance(value, CleanupPolicy):
+        return value
+    return CleanupPolicy(sites=tuple(SiteRule(domain) for domain in value or ()))
+
+
+def load_policy():
+    if not CLEANUP_RULES.exists():
+        return as_policy(cookie_exceptions())
+    data = automatic.read_json(CLEANUP_RULES)
+    if not isinstance(data, dict) or not isinstance(data.get("sites", []), list):
+        raise ValueError(tr("Не удалось прочитать правила очистки.", "Could not read the cleanup rules."))
+    sites = {}
+    for item in data.get("sites", []):
+        domain = normalize_exception(item["domain"])
+        sites[domain] = SiteRule(domain, *(item.get(kind) if item.get(kind) in ACTIONS else "keep"
+                                           for kind in ("cookies", "cache")))
+    defaults = [data.get(kind) if data.get(kind) in ACTIONS else "clear" for kind in ("cookies", "cache")]
+    return CleanupPolicy(*defaults, tuple(sorted(sites.values(), key=lambda rule: rule.domain)))
+
+
+def save_policy(policy):
+    automatic.write_json(CLEANUP_RULES, {
+        "cookies": policy.cookies, "cache": policy.cache,
+        "sites": [{"domain": normalize_exception(rule.domain), "cookies": rule.cookies, "cache": rule.cache}
+                  for rule in policy.sites]})
 
 
 def browser_processes(executable):
@@ -219,6 +291,7 @@ def profiles_for(browser, executable):
 
 
 def cookie_rows(file, gecko=False, *, exceptions=()):
+    policy = as_policy(exceptions)
     if not file.is_file():
         return 0
     table, hostname, partition = ("moz_cookies", "host", "originAttributes") if gecko else (
@@ -227,14 +300,9 @@ def cookie_rows(file, gecko=False, *, exceptions=()):
         columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         if hostname not in columns:
             raise sqlite3.OperationalError("Unsupported cookie database")
-        sql = f"DELETE FROM {table}"
-        if exceptions:
-            db.create_function("selected_host", 1, lambda name: related(name, exceptions))
-            db.create_function("selected_partition", 1, lambda key: partition_scope(key, exceptions))
-            condition = f"selected_host({hostname})"
-            if partition in columns:
-                condition += f" OR selected_partition({partition})"
-            sql += f" WHERE NOT ({condition})"
+        db.create_function("removable", 2, lambda name, key: int(policy.removes("cookies", name, key)))
+        scope = partition if partition in columns else "NULL"
+        sql = f"DELETE FROM {table} WHERE removable({hostname}, {scope})"
         db.execute("PRAGMA secure_delete=ON")
         with db:
             removed = db.execute(sql).rowcount
@@ -383,11 +451,13 @@ def clean_browser(browser, exe, profiles, exceptions, step):
     return outcome
 
 
-def clear_local(progress, *, exceptions=()):
+def clear_local(progress, *, exceptions=(), only=None):
     progress(0, 0, tr("Ищу профили браузеров…", "Finding browser profiles…"))
     inventory = []
     outcomes = {}
     for browser, exe in browser_setup.discover():
+        if only is not None and browser.name not in only:
+            continue
         profiles = list(dict.fromkeys(profiles_for(browser, exe)))
         if profiles:
             inventory.append((browser, exe, profiles))

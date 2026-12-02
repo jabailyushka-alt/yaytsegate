@@ -70,6 +70,18 @@ class DownloadProtectionTests(unittest.TestCase):
     def test_gate_refuses_to_change_proxy_with_a_protected_process(self):
         rule = type("App", (), {"name": "Yaytsatube"})()
         with patch.object(global_mode, "protected_apps", return_value=[rule]), patch.object(
-                global_mode.routing_rules, "processes", return_value={123: rule}):
+                global_mode.routing_rules, "processes", return_value={123: rule}), patch.object(
+                global_mode, "protecting_downloads", return_value=True):
             with self.assertRaisesRegex(Closed, "Yaytsatube"):
+                global_mode.check_protected_apps()
+
+    def test_rule_server_wins_over_downloads_by_default(self):
+        rule = type("App", (), {"name": "Yaytsatube"})()
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                global_mode, "OPTIONS", Path(folder) / "options.json"), patch.object(
+                global_mode, "protected_apps", return_value=[rule]), patch.object(
+                global_mode.routing_rules, "processes", return_value={123: rule}):
+            global_mode.check_protected_apps()
+            global_mode.set_protecting_downloads(True)
+            with self.assertRaises(Closed):
                 global_mode.check_protected_apps()

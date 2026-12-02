@@ -9,7 +9,7 @@ import subprocess
 import time
 
 import automatic as runtime
-from gate import Closed, ENV, process_details, valid_v2ray
+from gate import Closed, ENV, process_details
 import product
 
 STATE = ENV / product.STATE_FILE
@@ -148,9 +148,7 @@ def verify_worker(exe):
     raise RuntimeError(tr("Windows не запустила фоновую задачу.", "Windows did not start the background task."))
 
 
-def prepare_global(root, exe):
-    if not valid_v2ray(root):
-        raise ValueError(tr("Не найдена установка v2rayN.", "The v2rayN installation was not found."))
+def prepare_global(exe):
     exe = exe.resolve()
     if exe.name.casefold() != product.EXECUTABLE.casefold() or not exe.is_file():
         raise ValueError(tr("Исполняемый файл программы не найден.", "The application executable was not found."))
@@ -187,11 +185,13 @@ def rollback():
     if record:
         replace_task(None, record["exe"])
         STATE.unlink(missing_ok=True)
+    import link_router
+    link_router.unregister()
 
 
 def connection_report():
-    from gate import ROOT
-    import global_mode
+    import clients
+    import strict_gate
 
     lines = [f"{tr('Диагностика подключения', 'Connection diagnostics')} · {product.NAME} {product.VERSION}"]
     record = state()
@@ -202,12 +202,22 @@ def connection_report():
         fresh = details.get("mode") == "global" and 0 <= time.time() - details["time"] < 12
     except (OSError, ValueError, KeyError, TypeError):
         fresh, details = False, {}
+    found = clients.discover(0)
+    lines.append(tr("Найденные программы:", "Detected clients:"))
+    for item in found:
+        lines.append(f"  · {clients.backend(item).describe()}")
     try:
-        global_mode.system_proxy(ROOT)
+        client = clients.active(found)
+        lines.append(tr("Используется · ", "In use · ") + client.name)
+        if client.running:
+            lines.append(tr("Локальный прокси · порт ", "Local proxy · port ") + str(client.proxy_port()))
     except (Closed, OSError, ValueError) as error:
         lines.append(str(error))
-    else:
-        lines.append(tr("Маршрут · системный прокси v2rayN", "Route · v2rayN system proxy"))
+    strict = details.get("strict") or {}
+    if strict_gate.enabled():
+        lines.append(tr("Строгий режим · порт ", "Strict mode · port ") + str(strict.get("port", "—")))
+        if strict.get("last_block"):
+            lines.append(tr("Последняя блокировка · ", "Last block · ") + strict["last_block"])
     lines.append(tr("Автопереключение · ", "Auto-switching · ") +
                  (tr("работает", "ready") if fresh else tr("фоновая задача не ответила", "background task did not respond")))
     if fresh and details.get("issue"):

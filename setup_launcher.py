@@ -41,46 +41,217 @@ def installation_folder(value):
                         "Choose a folder on a local drive, for example D:\\Program Files\\Яйцегейт."))
 
 
-def choose_folder(default):
-    import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+INK = {"bg": "#191919", "field": "#252525", "border": "#373737", "text": "#e6e6e6", "text2": "#9b9b9b",
+       "blue": "#2383e2", "blue_hover": "#3a91e6", "hover": "#2c2c2c", "red": "#eb5757"}
 
-    result = None
+
+def dark_titlebar(window):
+    """Dark Windows caption that blends into the page, like the app."""
+    try:
+        import ctypes
+        window.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
+        on = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), 4)
+        color = ctypes.c_int(0x00191919)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), 4)
+    except (OSError, AttributeError):
+        pass
+
+
+def font(size, weight="normal", display=False):
+    import tkinter.font as tkfont
+    families = set(tkfont.families())
+    for name in (("Segoe UI Variable Display", "Segoe UI Variable Text") if display else ("Segoe UI Variable Text",)) + ("Segoe UI",):
+        if name in families:
+            return (name, size, weight)
+    return ("TkDefaultFont", size, weight)
+
+
+class Button:
+    """A rounded Notion button drawn on a canvas."""
+
+    def __init__(self, parent, text, command, primary=False, width=128):
+        import tkinter as tk
+        self.command, self.primary, self.enabled = command, primary, True
+        self.canvas = tk.Canvas(parent, width=width, height=36, bg=INK["bg"], highlightthickness=0, bd=0,
+                                cursor="hand2")
+        self.width, self.text = width, text
+        self.draw(False)
+        self.canvas.bind("<Enter>", lambda _e: self.draw(True))
+        self.canvas.bind("<Leave>", lambda _e: self.draw(False))
+        self.canvas.bind("<Button-1>", lambda _e: self.enabled and self.command())
+
+    def draw(self, hover):
+        c, w, h, r = self.canvas, self.width, 36, 8
+        c.delete("all")
+        if self.primary:
+            fill = INK["blue_hover"] if hover and self.enabled else INK["blue"]
+            outline = fill
+            color = "#ffffff"
+        else:
+            fill = INK["hover"] if hover and self.enabled else INK["bg"]
+            outline = INK["border"]
+            color = INK["text"]
+        if not self.enabled:
+            color = INK["text2"] if not self.primary else "#bcd7f3"
+        points = [r, 0, w - r, 0, w, 0, w, r, w, h - r, w, h, w - r, h, r, h, 0, h, 0, h - r, 0, r, 0, 0]
+        c.create_polygon(points, smooth=True, fill=fill, outline=outline, width=1)
+        c.create_text(w / 2, h / 2, text=self.text, fill=color, font=font(10, "bold" if self.primary else "normal"))
+
+    def set(self, text=None, enabled=None):
+        if text is not None:
+            self.text = text
+        if enabled is not None:
+            self.enabled = enabled
+            self.canvas.configure(cursor="hand2" if enabled else "arrow")
+        self.draw(False)
+
+
+def logo_image(window, size=56):
+    import tkinter as tk
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    path = base / "assets" / "logo.png"
+    try:
+        image = tk.PhotoImage(master=window, file=str(path))
+        step = max(1, round(image.width() / size))
+        return image.subsample(step, step) if step > 1 else image
+    except (tk.TclError, OSError):
+        return None
+
+
+def shell(title_text):
+    import tkinter as tk
     window = tk.Tk()
     window.title(tr("Установка ", "Installing ") + product.NAME)
+    window.configure(bg=INK["bg"])
     window.resizable(False, False)
-    panel = ttk.Frame(window, padding=21)
-    panel.grid()
-    value = tk.StringVar(value=str(default))
+    dark_titlebar(window)
+    panel = tk.Frame(window, bg=INK["bg"], padx=36, pady=30)
+    panel.pack(fill="both", expand=True)
+    head = tk.Frame(panel, bg=INK["bg"])
+    head.pack(fill="x")
+    picture = logo_image(window)
+    if picture is not None:
+        window.logo = picture
+        tk.Label(head, image=picture, bg=INK["bg"]).pack(side="left", padx=(0, 16))
+        try:
+            window.iconphoto(True, picture)
+        except tk.TclError:
+            pass
+    names = tk.Frame(head, bg=INK["bg"])
+    names.pack(side="left", fill="y")
+    tk.Label(names, text=product.NAME, bg=INK["bg"], fg=INK["text"], font=font(20, "bold", True)).pack(anchor="w")
+    tk.Label(names, text=title_text, bg=INK["bg"], fg=INK["text2"], font=font(10)).pack(anchor="w")
+    return window, panel
 
-    def browse():
+
+def center(window):
+    window.update_idletasks()
+    w, h = window.winfo_reqwidth(), window.winfo_reqheight()
+    x = (window.winfo_screenwidth() - w) // 2
+    y = (window.winfo_screenheight() - h) // 3
+    window.geometry(f"+{x}+{y}")
+
+
+def run_installer(default, work):
+    """Ask for the folder, then run work(folder) with a calm progress line. Returns the folder or None."""
+    import threading
+    import tkinter as tk
+    from tkinter import filedialog
+
+    outcome = {"folder": None, "error": None}
+    window, panel = shell(tr("Установка " + product.VERSION, "Version " + product.VERSION))
+    value = tk.StringVar(value=str(default))
+    tk.Label(panel, text=tr("Папка", "Folder"), bg=INK["bg"], fg=INK["text2"], font=font(9, "bold")).pack(
+        anchor="w", pady=(28, 6))
+    box = tk.Frame(panel, bg=INK["field"], highlightthickness=1, highlightbackground=INK["border"],
+                   highlightcolor=INK["blue"])
+    box.pack(fill="x")
+    field = tk.Entry(box, textvariable=value, bg=INK["field"], fg=INK["text"], insertbackground=INK["text"],
+                     relief="flat", font=font(10), width=46, selectbackground=INK["blue"])
+    field.pack(side="left", fill="x", expand=True, padx=(12, 6), ipady=8)
+    change = tk.Label(box, text=tr("Изменить", "Change"), bg=INK["field"], fg=INK["text2"], font=font(10),
+                      cursor="hand2", padx=12)
+    change.pack(side="right")
+    message = tk.Label(panel, text="", bg=INK["bg"], fg=INK["text2"], font=font(9), wraplength=440, justify="left")
+    message.pack(anchor="w", pady=(10, 0))
+    bar = tk.Canvas(panel, height=3, bg=INK["bg"], highlightthickness=0, bd=0)
+    bar.pack(fill="x", pady=(6, 18))
+    buttons = tk.Frame(panel, bg=INK["bg"])
+    buttons.pack(fill="x")
+    install_button = Button(buttons, tr("Установить", "Install"), lambda: accept(), primary=True)
+    install_button.canvas.pack(side="right")
+    cancel = Button(buttons, tr("Отмена", "Cancel"), window.destroy, width=96)
+    cancel.canvas.pack(side="right", padx=(0, 10))
+    busy = {"on": False, "x": 0}
+
+    def browse(_event=None):
+        if busy["on"]:
+            return
         current = Path(value.get())
         folder = filedialog.askdirectory(parent=window, initialdir=current if current.is_dir() else current.parent)
         if folder:
-            value.set(folder)
+            value.set(str(Path(folder)))
+
+    def animate():
+        if not busy["on"]:
+            bar.delete("all")
+            return
+        width = max(bar.winfo_width(), 1)
+        busy["x"] = (busy["x"] + 6) % (width + 120)
+        bar.delete("all")
+        bar.create_rectangle(0, 0, width, 3, fill=INK["field"], width=0)
+        bar.create_rectangle(busy["x"] - 120, 0, busy["x"], 3, fill=INK["blue"], width=0)
+        window.after(16, animate)
+
+    def finished():
+        busy["on"] = False
+        if outcome["error"] is None:
+            window.destroy()
+            return
+        message.configure(text=str(outcome["error"]), fg=INK["red"])
+        install_button.set(tr("Установить", "Install"), True)
+        cancel.set(enabled=True)
+        field.configure(state="normal")
 
     def accept(_event=None):
-        nonlocal result
-        try:
-            result = installation_folder(value.get())
-        except (OSError, ValueError, RuntimeError) as error:
-            messagebox.showerror(window.title(), str(error), parent=window)
+        if busy["on"]:
             return
-        window.destroy()
+        try:
+            folder = installation_folder(value.get())
+        except (OSError, ValueError, RuntimeError) as error:
+            message.configure(text=str(error), fg=INK["red"])
+            return
+        busy["on"] = True
+        outcome["error"] = None
+        message.configure(text=tr("Устанавливаю…", "Installing…"), fg=INK["text2"])
+        install_button.set(tr("Подожди…", "Please wait…"), False)
+        cancel.set(enabled=False)
+        field.configure(state="disabled", disabledbackground=INK["field"], disabledforeground=INK["text2"])
+        animate()
 
-    ttk.Label(panel, text=tr("Папка установки", "Installation folder")).grid(row=0, column=0, sticky="w")
-    field = ttk.Entry(panel, textvariable=value, width=52)
-    field.grid(row=1, column=0, pady=(6, 16), sticky="ew")
-    ttk.Button(panel, text=tr("Обзор…", "Browse…"), command=browse).grid(row=1, column=1, padx=(8, 0), pady=(6, 16))
-    buttons = ttk.Frame(panel)
-    buttons.grid(row=2, column=0, columnspan=2, sticky="e")
-    ttk.Button(buttons, text=tr("Отмена", "Cancel"), command=window.destroy).pack(side="left", padx=(0, 8))
-    ttk.Button(buttons, text=tr("Установить", "Install"), command=accept).pack(side="left")
+        def job():
+            try:
+                work(folder)
+                outcome["folder"] = folder
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                outcome["error"] = error
+            window.after(0, finished)
+        threading.Thread(target=job, daemon=True).start()
+
+    change.bind("<Button-1>", browse)
+    change.bind("<Enter>", lambda _e: change.configure(fg=INK["text"]))
+    change.bind("<Leave>", lambda _e: change.configure(fg=INK["text2"]))
     window.bind("<Return>", accept)
-    window.bind("<Escape>", lambda _event: window.destroy())
+    window.bind("<Escape>", lambda _event: None if busy["on"] else window.destroy())
+    window.protocol("WM_DELETE_WINDOW", lambda: None if busy["on"] else window.destroy())
+    center(window)
     field.focus_set()
+    field.icursor("end")
     window.mainloop()
-    return result
+    return outcome["folder"]
+
 
 
 @contextmanager
@@ -182,20 +353,28 @@ def refresh_shortcuts(executable):
 
 def show_error(error):
     import tkinter as tk
-    from tkinter import ttk
-
-    window = tk.Tk()
-    window.title(tr("Установка ", "Installing ") + product.NAME)
-    window.resizable(False, False)
-    panel = ttk.Frame(window, padding=21)
-    panel.grid()
-    ttk.Label(panel, text=tr("Установка не завершилась", "Installation failed"), font=("Segoe UI", 13, "bold")).grid(sticky="w")
-    ttk.Label(panel, text=str(error), wraplength=420, justify="left").grid(sticky="w", pady=(9, 17))
-    close = ttk.Button(panel, text=tr("Закрыть", "Close"), command=window.destroy)
-    close.grid(sticky="e")
-    close.focus_set()
+    window, panel = shell(tr("Установка не завершилась", "Installation failed"))
+    tk.Label(panel, text=str(error), bg=INK["bg"], fg=INK["text"], font=font(10), wraplength=440,
+             justify="left").pack(anchor="w", pady=(26, 22))
+    close = Button(panel, tr("Закрыть", "Close"), window.destroy, primary=True, width=110)
+    close.canvas.pack(anchor="e")
     window.bind("<Escape>", lambda _event: window.destroy())
+    window.bind("<Return>", lambda _event: window.destroy())
+    center(window)
     window.mainloop()
+
+
+def finish(payload, root, previous):
+    folder = install(payload, root)
+    exe = folder / product.EXECUTABLE
+    close_previous_window(previous or exe)
+    changed = previous is not None and previous != exe
+    if changed and subprocess.run([str(exe), "--apply-install-location"], cwd=folder, timeout=240,
+                                  creationflags=subprocess.CREATE_NO_WINDOW).returncode:
+        raise OSError(tr("Не удалось переключить фоновую задачу на новую папку. Прежняя установка сохранена.",
+                        "Could not switch the background task to the new folder. The previous installation was kept."))
+    refresh_shortcuts(exe)
+    subprocess.Popen([str(exe)] if previous else [str(exe), "--first-run"], cwd=folder)
 
 
 def main():
@@ -219,9 +398,10 @@ def main():
         if test:
             root = Path(sys.argv[2])
         elif not restart:
-            root = choose_folder(root)
-            if root is None:
-                return 0
+            def setup(folder_root):
+                finish(payload, folder_root, previous)
+            run_installer(root, setup)
+            return 0
         folder = install(payload, root)
         exe = folder / product.EXECUTABLE
         if test:
@@ -242,12 +422,6 @@ def main():
             refresh_shortcuts(exe)
             subprocess.Popen([str(exe)], cwd=folder)
             return 0
-        changed = previous is not None and previous != exe
-        if changed and subprocess.run([str(exe), "--apply-install-location"], cwd=folder, timeout=240).returncode:
-            raise OSError(tr("Не удалось переключить фоновую задачу на новую папку. Прежняя установка сохранена.",
-                            "Could not switch the background task to the new folder. The previous installation was kept."))
-        refresh_shortcuts(exe)
-        subprocess.Popen([str(exe)] if previous else [str(exe), "--first-run"], cwd=folder)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         if not test:
             show_error(error)

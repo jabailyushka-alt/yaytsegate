@@ -25,7 +25,9 @@ GECKO_KEY = re.compile(r"([A-Za-z~][^\x00]*?,)?:(https?://[^\x00-\x20]+)")
 
 
 def browsers():
-    return sorted(browser_setup.discover(), key=lambda item: item[0].name.casefold())
+    import product
+    return sorted((item for item in browser_setup.discover() if item[0].name != product.NAME),
+                  key=lambda item: item[0].name.casefold())
 
 
 def gecko_entries(profile):
@@ -59,6 +61,7 @@ def gecko_key(file):
 
 
 def clean_gecko(profile, exceptions=()):
+    policy = privacy.as_policy(exceptions)
     removed = skipped = 0
     roots = {path.resolve() for path in gecko_entries(profile) if path.is_dir()}
     for root in roots:
@@ -69,7 +72,7 @@ def clean_gecko(profile, exceptions=()):
                 key = gecko_key(file)
                 if key is None or not privacy.host(key[2]):
                     skipped += 1
-                elif not (privacy.related(privacy.host(key[2]), exceptions) or privacy.partition_scope(key[1], exceptions)):
+                elif policy.removes("cache", privacy.host(key[2]), key[1]):
                     file.unlink()
                     removed += 1
             except (OSError, struct.error):
@@ -103,10 +106,25 @@ def protected_origins(profile, exceptions):
     return origins
 
 
+def chromium_scope(profile, policy):
+    """removeCache filter: {"excludeOrigins": ...} when clearing by default, {"origins": ...} otherwise."""
+    def explicit(origin, action):
+        rule = policy.site(privacy.host(origin))
+        return rule is not None and rule.cache == action
+
+    if policy.cache == "clear":
+        keep = protected_origins(profile, policy.domains("cache", "keep"))
+        return {"excludeOrigins": sorted(origin for origin in keep if not explicit(origin, "clear"))}
+    clear = protected_origins(profile, policy.domains("cache", "clear"))
+    return {"origins": sorted(origin for origin in clear if not explicit(origin, "keep"))}
+
+
 def clean_chromium(profile, exceptions=()):
     if profile.browser == "Chrome" or profile.chromium_root is None:
         return False
-    exclude = sorted(protected_origins(profile, exceptions))
+    scope = chromium_scope(profile, privacy.as_policy(exceptions))
+    if "origins" in scope and not scope["origins"]:
+        return True
     if any(privacy.browser_processes(profile.executable)):
         return False
     pipe = privacy.ChromiumDataPipe(profile, EXTENSION)
@@ -124,8 +142,8 @@ def clean_chromium(profile, exceptions=()):
             return False
         expression = ('async () => { if (location.href !== ' + json.dumps(EXTENSION_URL) +
                       ' || !globalThis.chrome?.browsingData) return false; '
-                      'await chrome.browsingData.removeCache({excludeOrigins: ' + json.dumps(exclude) +
-                      '}); return true; }')
+                      'await chrome.browsingData.removeCache(' + json.dumps(scope) +
+                      '); return true; }')
         result = pipe.call("Runtime.evaluate", {"expression": f"({expression})()", "awaitPromise": True,
                                                "returnByValue": True}, session=session, timeout=60)
         return result.get("result", {}).get("value") is True

@@ -35,7 +35,7 @@ def main():
             if file.is_file():
                 archive.write(file, file.relative_to(files).as_posix())
     freeze(Path(product.INSTALLER).stem, "setup_launcher.py", DIST,
-           "--onefile", "--add-data", str(payload) + ":.")
+           "--onefile", "--add-data", str(payload) + ":.", "--add-data", str(ROOT / "assets" / "logo.png") + ":assets")
     print(DIST / product.INSTALLER)
 
 

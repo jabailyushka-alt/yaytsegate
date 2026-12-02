@@ -54,7 +54,7 @@ class GitHubRedirects(HTTPRedirectHandler):
 def open_asset(url):
     if not trusted_url(url):
         raise ValueError("Unexpected update download address.")
-    request = Request(url, headers={"User-Agent": "ShtefanovGate/" + product.VERSION})
+    request = Request(url, headers={"User-Agent": product.APP_ID + "/" + product.VERSION})
     return build_opener(GitHubRedirects()).open(request, timeout=35)
 
 

@@ -18,11 +18,10 @@ class InstallationTests(unittest.TestCase):
             exe.touch()
             with (patch.object(integration, "STATE", state), patch.object(automatic, "PREFS", preferences),
                   patch.object(integration, "inspect_task", return_value=None),
-                  patch.object(integration, "valid_v2ray", return_value=True),
                   patch.object(integration, "install_task") as install,
                   patch.object(integration, "verify_worker") as verify,
                   patch.object(integration, "replace_task") as restore):
-                self.assertTrue(integration.prepare_global(root, exe)["ready"])
+                self.assertTrue(integration.prepare_global(exe)["ready"])
                 install.assert_called_once_with(exe.resolve())
                 verify.assert_called_once_with(exe.resolve())
                 self.assertEqual(automatic.preferences(), (set(), None))
@@ -39,10 +38,9 @@ class InstallationTests(unittest.TestCase):
             registered = {"count": 1, "args": "--background", "exe": str(root / "OtherGate.exe")}
             with (patch.object(integration, "STATE", root / product.STATE_FILE),
                   patch.object(integration, "inspect_task", return_value=registered),
-                  patch.object(integration, "valid_v2ray", return_value=True),
                   patch.object(integration, "install_task") as install):
                 with self.assertRaises(RuntimeError):
-                    integration.prepare_global(root, exe)
+                    integration.prepare_global(exe)
                 install.assert_not_called()
                 self.assertIsNone(integration.state())
 
@@ -57,12 +55,11 @@ class InstallationTests(unittest.TestCase):
             record = {"ready": True, "exe": str(previous), "version": product.VERSION}
             with (patch.object(integration, "STATE", root / product.STATE_FILE),
                   patch.object(integration, "inspect_task", return_value=registered),
-                  patch.object(integration, "valid_v2ray", return_value=True),
                   patch.object(integration, "install_task"),
                   patch.object(integration, "verify_worker", side_effect=RuntimeError("failure")),
                   patch.object(integration, "replace_task") as restore):
                 integration.write_state(record)
                 with self.assertRaisesRegex(RuntimeError, "failure"):
-                    integration.prepare_global(root, exe)
+                    integration.prepare_global(exe)
                 restore.assert_called_once_with(registered, exe.resolve())
                 self.assertEqual(integration.state(), record)
