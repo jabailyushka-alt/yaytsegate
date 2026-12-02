@@ -4,7 +4,7 @@
 
 Windows-приложение, которое держит сайты и программы на нужном VPN-сервере. Работает с v2rayN, Hiddify и любыми клиентами с Clash API (Clash Verge, Mihomo Party, FlClash, Clash Nyanpasu, Koala Clash, sing-box, mihomo) — находит их сам.
 
-[Скачать Яйцегейт для Windows](https://github.com/brlk33/shtefanov-gate/releases/latest/download/YaytsegateSetup.exe)
+[Скачать Яйцегейт для Windows](https://github.com/jabailyushka-alt/yaytsegate/releases/latest/download/YaytsegateSetup.exe)
 
 ## Как это работает
 
