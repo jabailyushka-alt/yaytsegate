@@ -196,10 +196,14 @@ def open_url(url):
     import privacy_guard
     if privacy_guard.settings()["clean_links"]:
         url = privacy_guard.clean_link(url)
-    browser = browser_for(url, rules) or fallback()
+    rule = rule_for(url, rules)
+    private = None
+    if rule is not None and getattr(rule, "private_only", False):
+        import browser_roles
+        private = browser_roles.private_exe()
+    browser = private or browser_for(url, rules) or fallback()
     if browser is None:
         raise OSError("No browser found")
-    rule = rule_for(url, rules)
     if rule is not None and getattr(rule, "isolated", False):
         import site_profiles
         subprocess.Popen(site_profiles.command(browser, url, rule), close_fds=True)

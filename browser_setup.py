@@ -25,6 +25,7 @@ KNOWN = [
     Browser("LibreWolf", "librewolf.exe"),
     Browser("Waterfox", "waterfox.exe"),
     Browser("Tor Browser", "tor.exe"),
+    Browser("Mullvad Browser", "mullvadbrowser.exe"),
 ]
 INET = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 
@@ -86,10 +87,13 @@ def discover():
         "Edge": "Microsoft/Edge/Application/msedge.exe", "Brave": "BraveSoftware/Brave-Browser/Application/brave.exe",
         "Vivaldi": "Vivaldi/Application/vivaldi.exe", "Opera": "Programs/Opera/opera.exe",
         "Яндекс Браузер": "Yandex/YandexBrowser/Application/browser.exe",
+        "LibreWolf": "LibreWolf/librewolf.exe", "Mullvad Browser": "Mullvad/MullvadBrowser/Release/mullvadbrowser.exe",
+        "Tor Browser": "Tor Browser/Browser/firefox.exe",
     }
     for browser in KNOWN:
         if browser.name in folders and browser.name not in browsers:
-            for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "USERPROFILE"):
                 if os.environ.get(env):
-                    add(Path(os.environ[env]) / folders[browser.name], known=browser)
+                    for place in (Path(os.environ[env]), Path(os.environ[env]) / "Desktop"):
+                        add(place / folders[browser.name], known=browser)
     return list(browsers.values())

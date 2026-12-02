@@ -399,6 +399,11 @@ def run():
         except (OSError, ValueError, KeyError, sqlite3.Error, gate.Closed) as error:
             issue = str(error)
             previous_foreground = focused
+        if issue != getattr(run, "last_issue", ""):
+            run.last_issue = issue
+            if issue:
+                import diagnostics
+                diagnostics.log("worker", f"{client_name}: {issue}")
         automatic.write_json(automatic.STATUS, {"time": time.time(), "mode": "global", "active": active,
                                                 "client": client_name, "pid": os.getpid(), "issue": issue,
                                                 "strict": keeper.snapshot()})

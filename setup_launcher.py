@@ -420,7 +420,8 @@ def main():
                 show_error(tr("Прежняя версия запущена снова.", "The previous version reopened."))
                 return result.returncode
             refresh_shortcuts(exe)
-            subprocess.Popen([str(exe)], cwd=folder)
+            # the background part was restarted by --apply-update; an update never opens a window by itself
+            subprocess.Popen([str(exe), "--updated"], cwd=folder)
             return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         if not test:

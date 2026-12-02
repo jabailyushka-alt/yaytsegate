@@ -1,0 +1,196 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+import winreg as reg
+
+import browser_roles
+import diagnostics
+import filter_lists
+import gate
+import privacy_guard
+import privacy_tools
+import protection_status
+import routing_rules
+import strict_gate
+
+ROOT = r"Software\YaytsegateTest\Policies"
+
+
+def drop_test_keys():
+    def drop(path):
+        try:
+            with reg.OpenKey(reg.HKEY_CURRENT_USER, path) as key:
+                names = []
+                index = 0
+                while True:
+                    try:
+                        names.append(reg.EnumKey(key, index))
+                    except OSError:
+                        break
+                    index += 1
+            for name in names:
+                drop(path + "\\" + name)
+            reg.DeleteKey(reg.HKEY_CURRENT_USER, path)
+        except OSError:
+            pass
+    drop(r"Software\YaytsegateTest")
+
+
+class TrackerListTest(unittest.TestCase):
+    def test_sorted_list_lookup_matches_parents_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "trackers.txt"
+            raw = b"# header\n" + b"\n".join(f"t{index}.example".encode() for index in range(1200)) + \
+                b"\nads.example.com\nmetrics.shop.ru\n"
+            target.write_bytes(filter_lists.parse_trackers(raw))
+            with mock.patch.object(filter_lists, "TRACKERS", target):
+                filter_lists._forget()
+                self.assertTrue(filter_lists.listed("ads.example.com"))
+                self.assertTrue(filter_lists.listed("x.y.ads.example.com"))
+                self.assertFalse(filter_lists.listed("example.com"))
+                self.assertFalse(filter_lists.listed("badads.example.com"))
+                self.assertTrue(filter_lists.listed("METRICS.shop.ru."))
+                self.assertFalse(filter_lists.listed("мой.рф"))
+            filter_lists._forget()
+
+    def test_broken_list_is_refused(self):
+        with self.assertRaises(ValueError):
+            filter_lists.parse_trackers(b"only.one.example\n")
+
+
+class ClearUrlsTest(unittest.TestCase):
+    def test_provider_rules_and_redirections(self):
+        rules = {"providers": {f"p{index}": {"urlPattern": f"^https?://p{index}\\.test"} for index in range(20)}}
+        rules["providers"]["google"] = {
+            "urlPattern": "^https?:\\/\\/(?:[a-z0-9-]+\\.)*?google(?:\\.[a-z]{2,}){1,}",
+            "rules": ["ved", "ei"], "referralMarketing": ["referrer"], "rawRules": [],
+            "exceptions": ["^https?:\\/\\/mail\\.google\\.com\\/mail\\/u\\/"],
+            "redirections": ["^https?:\\/\\/(?:[a-z0-9-]+\\.)*?google(?:\\.[a-z]{2,}){1,}\\/url\\?.*?(?:url|q)=([^&]*)"]}
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "clearurls.json"
+            target.write_bytes(filter_lists.parse_links(json.dumps(rules).encode()))
+            with mock.patch.object(filter_lists, "LINKS", target):
+                filter_lists._forget()
+                self.assertEqual(privacy_guard.clean_link("https://www.google.com/search?q=cats&ved=1&ei=2"),
+                                 "https://www.google.com/search?q=cats")
+                self.assertEqual(privacy_guard.clean_link(
+                    "https://www.google.com/url?q=https%3A%2F%2Fexample.com%2F%3Futm_source%3Dx&sa=D"),
+                    "https://example.com/")
+                self.assertEqual(privacy_guard.clean_link("https://mail.google.com/mail/u/0/?ved=1"),
+                                 "https://mail.google.com/mail/u/0/?ved=1")
+            filter_lists._forget()
+
+
+class PrivateBrowserPolicyTest(unittest.TestCase):
+    def tearDown(self):
+        drop_test_keys()
+
+    def test_options_go_only_to_the_private_browser_and_leave_cleanly(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(privacy_guard, "STATE", Path(folder) / "privacy.json"):
+            privacy_guard.update(browser_guard=True)
+            privacy_guard.apply_guard(ROOT)
+            privacy_guard.set_roles(ROOT, private_browser="Brave")
+            applied = privacy_guard.private_applied(ROOT)
+            self.assertTrue(applied["always_private"] and applied["no_account"])
+            self.assertTrue(applied["fingerprint"])
+            self.assertEqual(privacy_guard._read(ROOT + r"\BraveSoftware\Brave", "BraveP3AEnabled"), 0)
+            self.assertIsNone(privacy_guard._read(ROOT + r"\Google\Chrome", "DefaultBraveFingerprintingV2Setting"))
+            self.assertEqual(privacy_guard._read(ROOT + r"\BraveSoftware\Brave", "IncognitoModeAvailability"), 2)
+            self.assertIsNone(privacy_guard._read(ROOT + r"\Google\Chrome", "IncognitoModeAvailability"))
+            privacy_guard.set_roles(ROOT, private_browser="Firefox")
+            self.assertIsNone(privacy_guard._read(ROOT + r"\BraveSoftware\Brave", "IncognitoModeAvailability"))
+            prefs = privacy_guard.firefox_prefs(ROOT)
+            self.assertNotIn("privacy.resistFingerprinting", prefs)   # Firefox refuses it through policy
+            self.assertTrue(prefs["privacy.fingerprintingProtection"]["Value"])
+            self.assertIsNone(privacy_guard._read(ROOT + r"\BraveSoftware\Brave", "BraveP3AEnabled"))
+            self.assertTrue(prefs["browser.privatebrowsing.autostart"]["Value"])
+            self.assertTrue(all(privacy_guard.guard_status(ROOT).values()))   # the guard survived the switch
+            privacy_guard.set_roles(ROOT, private_browser="")
+            self.assertNotIn("browser.privatebrowsing.autostart", privacy_guard.firefox_prefs(ROOT))
+            self.assertTrue(all(privacy_guard.guard_status(ROOT).values()))
+
+
+class BlockerTest(unittest.TestCase):
+    def tearDown(self):
+        drop_test_keys()
+
+    def test_blocker_merges_and_leaves_others(self):
+        path = ROOT + r"\Mozilla\Firefox"
+        with reg.CreateKey(reg.HKEY_CURRENT_USER, path) as key:
+            reg.SetValueEx(key, "ExtensionSettings", 0, reg.REG_MULTI_SZ, ['{"other@x": {"installation_mode": "blocked"}}'])
+        self.assertTrue(privacy_guard.set_blocker("Firefox", True, ROOT))
+        self.assertTrue(privacy_guard.blocker_status("Firefox", ROOT))
+        privacy_guard.set_blocker("Firefox", False, ROOT)
+        data = privacy_guard._extension_settings(path)
+        self.assertEqual(list(data), ["other@x"])
+        self.assertTrue(privacy_guard.set_blocker("Google Chrome", True, ROOT))
+        privacy_guard.set_blocker("Google Chrome", False, ROOT)
+        self.assertIsNone(privacy_guard._read(ROOT + r"\Google\Chrome", "ExtensionSettings"))
+
+
+class PrivateOnlySiteTest(unittest.TestCase):
+    def test_ordinary_browser_is_refused_private_one_passes(self):
+        rule = routing_rules.make_rule("site", "Forum", "forum.example", private_only=True)
+        policy = strict_gate.Policy(client=lambda: None, rules=lambda: [rule], bypass=lambda: set(),
+                                    prepare=lambda profile: None, approvals=lambda: set(),
+                                    port_alive=lambda port: True)
+        private = r"C:\Brave\brave.exe"
+        with mock.patch.object(browser_roles, "private_exe", lambda: private), \
+                mock.patch.object(strict_gate, "upstream_hint", lambda: 1080), \
+                mock.patch.object(strict_gate, "notice") as noticed:
+            refused = policy.decide("forum.example", r"C:\Firefox\firefox.exe")
+            self.assertEqual(refused.action, "block")
+            noticed.assert_called_once()
+            self.assertNotEqual(policy.decide("forum.example", private).reason[:5], refused.reason[:5])
+            self.assertIsNone(policy.not_private(rule, "forum.example", r"C:\Telegram\Telegram.exe"))
+
+    def test_flag_only_for_sites(self):
+        app = routing_rules.make_rule("app", "N", r"C:\Windows\notepad.exe", private_only=True, must_exist=False)
+        self.assertFalse(app.private_only)
+
+
+class DiagnosticsTest(unittest.TestCase):
+    def test_personal_details_are_masked(self):
+        text = diagnostics.mask("from 8.8.8.8 to 127.0.0.1:10808 mail a.b@c.ru vless://uuid@1.2.3.4:443?x=y "
+                                "id 123e4567-e89b-12d3-a456-426614174000 password=hunter22 " + os.environ.get("USERPROFILE", ""))
+        for secret in ("8.8.8.8", "a.b@c.ru", "vless://", "123e4567", "hunter22"):
+            self.assertNotIn(secret, text)
+        self.assertIn("127.0.0.1:10808", text)
+        if os.environ.get("USERPROFILE"):
+            self.assertNotIn(os.environ["USERPROFILE"], text)
+
+
+class V2rayFolderTest(unittest.TestCase):
+    def test_settings_in_local_app_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "WinGet" / "v2rayN"
+            program.mkdir(parents=True)
+            (program / "v2rayN.exe").write_bytes(b"")
+            local = Path(folder) / "Local"
+            (local / "v2rayN" / "guiConfigs").mkdir(parents=True)
+            (local / "v2rayN" / "guiConfigs" / "guiNDB.db").write_bytes(b"")
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+                self.assertTrue(gate.valid_v2ray(program))
+                self.assertEqual(gate.configs(program), local / "v2rayN" / "guiConfigs")
+
+
+class ToolsTest(unittest.TestCase):
+    def test_scrub(self):
+        text, found = privacy_tools.scrub("пиши ivan@mail.ru или +7 912 345-67-89, карта 4111 1111 1111 1111")
+        self.assertNotIn("ivan@mail.ru", text)
+        self.assertNotIn("4111", text)
+        self.assertEqual(found, {"email": 1, "phone": 1, "card": 1})
+        same, none = privacy_tools.scrub("заказ 1234 5678 9012 3456")   # not a valid card number
+        self.assertEqual(none, {})
+
+    def test_ip_kind(self):
+        self.assertEqual(protection_status.ip_kind("203.0.113.5"), "fixed")
+        self.assertEqual(protection_status.ip_kind("[2001:db8::1]"), "fixed")
+
+
+if __name__ == "__main__":
+    unittest.main()

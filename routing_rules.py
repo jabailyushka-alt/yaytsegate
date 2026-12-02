@@ -27,6 +27,7 @@ class Rule:
     cache_days: int = 0         # clear the site's browser cache every N days (0: never)
     isolated: bool = False      # open the site in its own browser profile
     keep_server: bool = False   # with "any ticked server": stay on the first one picked (sites with accounts)
+    private_only: bool = False  # the site may open only in the private browser
 
 
 CACHE_PERIODS = (0, 1, 3, 7, 30)
@@ -65,7 +66,7 @@ def executable(value, *, must_exist=True):
 
 
 def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True, browser=None, clean_before=False,
-              cache_days=0, isolated=False, keep_server=False):
+              cache_days=0, isolated=False, keep_server=False, private_only=False):
     if kind == "site":
         target = website(target)
     elif kind == "app":
@@ -79,10 +80,10 @@ def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True, bro
         raise ValueError(tr("Некорректные параметры правила.", "Invalid rule settings."))
     fallback = urlsplit(target).hostname if kind == "site" else Path(target).stem
     if kind != "site":
-        clean_before, cache_days, isolated = False, 0, False
+        clean_before, cache_days, isolated, private_only = False, 0, False, False
     cache_days = cache_days if isinstance(cache_days, int) and cache_days in CACHE_PERIODS else 0
     return Rule(rule_id, kind, name.strip() or fallback, target, profile or None, browser, bool(clean_before),
-                cache_days, isolated is True, keep_server is True)
+                cache_days, isolated is True, keep_server is True, private_only is True)
 
 
 def load():
@@ -94,7 +95,8 @@ def load():
     return [make_rule(item["kind"], item["name"], item["target"], item.get("profile"), item["id"],
                       must_exist=False, browser=item.get("browser"), clean_before=item.get("clean_before") is True,
                       cache_days=item.get("cache_days", 0), isolated=item.get("isolated") is True,
-                      keep_server=item.get("keep_server") is True) for item in data]
+                      keep_server=item.get("keep_server") is True,
+                      private_only=item.get("private_only") is True) for item in data]
 
 
 def save(rules):

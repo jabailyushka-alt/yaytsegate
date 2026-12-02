@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 import automatic
 import browser_cache
+import diagnostics
 import client_autostart
 import clients
 import global_mode
@@ -41,22 +42,13 @@ import privacy_guard
 import product
 import routing_rules
 import site_icons
+import gate
 import strict_gate
 import updates
+from widgets import (TASKS, alert, ask_text, confirm, describe, label, run_task, set_row, show_dialog,
+                     wrapped)
 
 DISABLED = ENV / "setup-paused"
-
-
-def label(text="", style=""):
-    element = QLabel(text, objectName=style)
-    element.setTextFormat(Qt.TextFormat.PlainText)
-    return element
-
-
-def wrapped(text="", style="detail"):
-    element = label(text, style)
-    element.setWordWrap(True)
-    return element
 
 
 PAGE = 50  # servers shown at once; the rest come with "Show more"
@@ -84,101 +76,6 @@ class ServerName(QLabel):
         super().resizeEvent(event)
 
 
-def show_dialog(parent, title, headline, details="", *, actions=None, default="close", danger=False,
-                hold=0, extra=None):
-    """A small friendly dialog. `hold` keeps the confirming button locked for a few seconds."""
-    actions = actions or (("close", tr("Закрыть", "Close")),)
-    dialog = Dialog(parent)
-    dialog.setWindowTitle(title)
-    dialog.setMinimumWidth(420)
-    dialog.resize(490, 0)
-    body = dialog.content()
-    body.setContentsMargins(26, 4, 26, 22)
-    body.setSpacing(16)
-    main = label(headline, "big")
-    main.setWordWrap(True)
-    body.addWidget(main)
-    if details:
-        content = wrapped(details, "muted")
-        content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        if len(details) > 560:
-            scroll = QScrollArea(widgetResizable=True)
-            scroll.setMinimumHeight(170)
-            scroll.setMaximumHeight(330)
-            scroll.setWidget(content)
-            body.addWidget(scroll)
-        else:
-            body.addWidget(content)
-    if extra is not None:
-        body.addWidget(extra)
-    row = QHBoxLayout()
-    row.addStretch()
-    for index, (key, caption) in enumerate(actions, start=1):
-        button = QPushButton(caption, objectName="quiet" if key in ("cancel", "close") and len(actions) > 1 else "")
-        if key == "yes":
-            button.setObjectName("privacy" if danger else "primary")
-            if hold:
-                remaining = [hold]
-                button.setEnabled(False)
-                button.setText(f"{caption} · {hold}")
-
-                def tick(button=button, caption=caption, remaining=remaining):
-                    remaining[0] -= 1
-                    if remaining[0] <= 0:
-                        button.setEnabled(True)
-                        button.setText(caption)
-                        timer.stop()
-                    else:
-                        button.setText(f"{caption} · {remaining[0]}")
-                timer = QTimer(dialog, interval=1000)
-                timer.timeout.connect(tick)
-                timer.start()
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.clicked.connect(lambda _checked=False, code=index: dialog.done(code))
-        row.addWidget(button)
-        if key == default:
-            button.setDefault(True)
-            button.setFocus()
-    body.addLayout(row)
-    result = dialog.exec()
-    return actions[result - 1][0] if 0 < result <= len(actions) else None
-
-
-def alert(parent, title, details):
-    show_dialog(parent, title, title, details)
-
-
-def confirm(parent, title, headline, details="", *, action=None, danger=False, hold=0, extra=None):
-    action = action or tr("Продолжить", "Continue")
-    return show_dialog(parent, title, headline, details, actions=(("cancel", tr("Отмена", "Cancel")), ("yes", action)),
-                       default="cancel", danger=danger, hold=hold, extra=extra) == "yes"
-
-
-def ask_text(parent, title, headline, placeholder="", *, secret=False):
-    dialog = Dialog(parent)
-    dialog.setWindowTitle(title)
-    dialog.setMinimumWidth(420)
-    body = dialog.content()
-    body.setContentsMargins(26, 4, 26, 22)
-    body.setSpacing(14)
-    body.addWidget(wrapped(headline, "section"))
-    field = QLineEdit(placeholderText=placeholder)
-    if secret:
-        field.setEchoMode(QLineEdit.EchoMode.Password)
-    body.addWidget(field)
-    row = QHBoxLayout()
-    row.addStretch()
-    cancel = QPushButton(tr("Отмена", "Cancel"), objectName="quiet")
-    accept = QPushButton(tr("Сохранить", "Save"), objectName="primary")
-    cancel.clicked.connect(dialog.reject)
-    accept.clicked.connect(dialog.accept)
-    field.returnPressed.connect(dialog.accept)
-    row.addWidget(cancel)
-    row.addWidget(accept)
-    body.addLayout(row)
-    return field.text().strip() if dialog.exec() else None
-
-
 def save(approved, priority):
     automatic.write_json(automatic.PREFS, {"approved": sorted(approved), "priority": priority})
 
@@ -191,42 +88,6 @@ def worker_status():
     except (OSError, ValueError, TypeError, KeyError):
         pass
     return {}
-
-
-class Task(QThread):
-    """Run one blocking call off the interface thread."""
-    done = Signal(object, object)
-
-    def __init__(self, parent, work):
-        super().__init__(parent)
-        self.work = work
-
-    def run(self):
-        try:
-            self.done.emit(self.work(), None)
-        except Exception as error:  # reported to the user by the caller
-            self.done.emit(None, error)
-
-
-TASKS = set()
-
-
-def run_task(parent, work, finished):
-    """Run `work` in a thread and call `finished(result, error)` on the interface thread."""
-    task = Task(QApplication.instance(), work)  # outlives a window that is rebuilt or closed
-    TASKS.add(task)  # keep the Python wrapper alive while the thread runs
-
-    def done(result, error):
-        try:
-            finished(result, error)
-        except RuntimeError:  # the window that asked is already gone
-            pass
-        finally:
-            TASKS.discard(task)
-    task.done.connect(done)
-    task.finished.connect(task.deleteLater)
-    task.start()
-    return task
 
 
 class PrivacyWorker(QThread):
@@ -286,8 +147,15 @@ class Snapshot(QThread):
         forced = True
         while self.alive:
             try:
-                self.ready.emit(self.collect(forced))
+                data = self.collect(forced)
+                problem = data.get("client_error")
+                if problem != getattr(self, "last_problem", None):
+                    self.last_problem = problem
+                    if problem:
+                        diagnostics.log("servers", problem)
+                self.ready.emit(data)
             except Exception as error:  # keep the loop alive; show the problem in the footer
+                diagnostics.log_error("snapshot", error)
                 self.ready.emit({"error": str(error)})
             self.wake.wait(1.6)
             forced = self.wake.is_set()
@@ -330,6 +198,17 @@ class Snapshot(QThread):
                 self.firewall = None
             self.firewall_checked = time.monotonic()
         data["firewall"] = self.firewall
+        import protection_status
+        try:
+            data["health"] = protection_status.collect(data)
+            if forced or time.monotonic() - getattr(self, "findings_at", -999) > 60:
+                self.findings_at = time.monotonic()
+                servers = data.get("servers") or []
+                self.findings = protection_status.vpn_findings(client, servers)
+                self.kinds = protection_status.ip_kinds(servers) if servers else {}
+            data["findings"], data["kinds"] = getattr(self, "findings", []), getattr(self, "kinds", {})
+        except Exception as error:
+            diagnostics.log_error("overview", error)
         return data
 
 
@@ -413,31 +292,9 @@ class Picker(QPushButton):
         search.setFocus()
 
 
-NAV = (("server", "Серверы", "Servers"), ("rules", "Правила", "Rules"), ("shield", "Защита", "Protection"))
-
-
-def set_row(title, desc="", control=None):
-    """A Notion settings row: name and a grey explanation on the left, the control on the right."""
-    frame = QFrame(objectName="setRow")
-    line = QHBoxLayout(frame)
-    line.setContentsMargins(px(2), px(12), px(2), px(12))
-    line.setSpacing(px(24))
-    text = QVBoxLayout()
-    text.setSpacing(2)
-    text.addWidget(label(title, "setLabel"))
-    frame.note = wrapped(desc, "desc")
-    if not desc:  # showing a widget that has no parent yet would open it as a separate window
-        frame.note.hide()
-    text.addWidget(frame.note)
-    line.addLayout(text, 1)
-    if control is not None:
-        line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-    return frame
-
-
-def describe(row, text):
-    row.note.setText(text)
-    row.note.setVisible(bool(text))
+NAV = (("egg", "Обзор", "Overview"), ("server", "Серверы", "Servers"), ("rules", "Правила", "Rules"),
+       ("shield", "Защита", "Protection"))
+SERVERS_PAGE, RULES_PAGE, PROTECTION_PAGE = 1, 2, 3
 
 
 BROWSERS = [0.0, []]
@@ -601,7 +458,9 @@ class Window(Frameless, QWidget):
         self.theme_button.clicked.connect(self.switch_theme)
         self.diagnose = self.tool_button("activity", tr("Диагностика", "Diagnostics"))
         self.diagnose.clicked.connect(self.check_connection)
-        for button in (self.language_button, self.theme_button, self.diagnose):
+        self.help_button = self.tool_button("help", tr("Гайд", "Guide"))
+        self.help_button.clicked.connect(self.start_guide)
+        for button in (self.language_button, self.theme_button, self.diagnose, self.help_button):
             self.tools.addWidget(button)
         self.tools.addStretch()
         side.addLayout(self.tools)
@@ -650,7 +509,7 @@ class Window(Frameless, QWidget):
         column.addWidget(self.banner)
 
         self.pages = FadeStack()
-        for builder in (self.servers_page, self.rules_page, self.protection_page):
+        for builder in (self.overview_page, self.servers_page, self.rules_page, self.protection_page):
             page = QWidget(objectName="page")
             builder(page)
             self.pages.addWidget(page)
@@ -718,6 +577,7 @@ class Window(Frameless, QWidget):
                 tag.setVisible(not narrow)
             except RuntimeError:
                 pass
+        self.overview.set_columns(1 if compact else 2)
         self.search.setMinimumWidth(px(110))
         self.search.setMaximumWidth(px(150) if narrow else px(210))
         self.count.setVisible(not narrow)
@@ -785,6 +645,14 @@ class Window(Frameless, QWidget):
         return box, sub
 
     # ------------------------------------------------------------ pages
+
+    def overview_page(self, page):
+        import overview
+        box, _ = self.page_frame(page, tr("Обзор", "Overview"), scroll=True)
+        self.overview = overview.Overview()
+        self.overview.fix.connect(self.apply_fix)
+        self.overview.check.connect(self.check_leaks)
+        box.addWidget(self.overview)
 
     def servers_page(self, page):
         box, self.subtitle = self.page_frame(page, tr("Серверы", "Servers"), " ")
@@ -902,6 +770,7 @@ class Window(Frameless, QWidget):
         box.addWidget(label(tr("Анонимность", "Privacy"), "section"))
         check = QPushButton(tr("Проверить утечки", "Check for leaks"), objectName="primary")
         check.clicked.connect(self.check_leaks)
+        self.leak_button = check
         box.addWidget(set_row(tr("Что видят сайты", "What sites see"), tr(
             "Страна VPN, часовой пояс, WebRTC, QUIC, IPv6 и DNS: всё, по чему можно узнать настоящий адрес",
             "VPN country, time zone, WebRTC, QUIC, IPv6 and DNS: everything that can reveal your real address"),
@@ -956,6 +825,28 @@ class Window(Frameless, QWidget):
         box.addSpacing(px(22))
 
         box.addWidget(label(tr("Браузеры", "Browsers"), "section"))
+        import browser_ui
+        self.browser_panel = browser_ui.TierPanel(self, known_browsers())
+        self.browser_panel.changed.connect(lambda: self.snapshot.refresh())
+        self.private_pick = self.browser_panel
+        box.addWidget(self.browser_panel)
+        box.addSpacing(px(16))
+
+        box.addWidget(label(tr("Перед отправкой", "Before sharing"), "section"))
+        import guide
+        self.photo_button = QPushButton(tr("Выбрать фото", "Pick photos"), objectName="quiet")
+        self.photo_button.clicked.connect(lambda: guide.clean_photos(self))
+        box.addWidget(set_row(tr("Фото без скрытых данных", "Photos without hidden data"), tr(
+            "Убирает место съёмки, модель камеры и дату", "Removes the place, camera model and date"),
+            self.photo_button))
+        text_button = QPushButton(tr("Открыть", "Open"), objectName="quiet")
+        text_button.clicked.connect(lambda: guide.text_tool(self))
+        box.addWidget(set_row(tr("Текст без личного", "Text without personal details"), tr(
+            "Прячет телефоны и почту, а локальная нейросеть меняет манеру письма",
+            "Hides phones and e-mail; a local AI changes the writing style"), text_button))
+        box.addSpacing(px(16))
+
+        box.addWidget(label(tr("Очистка браузеров", "Browser cleanup"), "section"))
         self.default_cookies = self.action_box("cookies")
         self.default_cache = self.action_box("cache")
         for combo, kind in ((self.default_cookies, "cookies"), (self.default_cache, "cache")):
@@ -1063,6 +954,10 @@ class Window(Frameless, QWidget):
             self.show_neighbors(data)
             self.show_client_start(data)
             self.show_router()
+            if data.get("health") is not None:
+                self.overview.show_items(data["health"])
+                self.overview.show_findings(data.get("findings") or [], data.get("kinds") or {})
+                self.offer_protection(data["health"])
         finally:
             self.updating = False
 
@@ -1265,7 +1160,7 @@ class Window(Frameless, QWidget):
 
     def review_neighbors(self):
         self.dismiss_neighbors()
-        self.select_page(2)
+        self.select_page(PROTECTION_PAGE)
 
     # ------------------------------------------------------------ servers
 
@@ -1724,8 +1619,11 @@ class Window(Frameless, QWidget):
         try:
             routing_rules.save(candidate)
         except (ValueError, OSError) as error:
+            diagnostics.log_error("rules", error)
             alert(self, tr("Правила", "Rules"), str(error))
             return False
+        diagnostics.log("rules", f"saved: {sum(r.kind == 'site' for r in candidate)} sites, "
+                                 f"{sum(r.kind == 'app' for r in candidate)} apps")
         self.refresh_rules()
         self.refresh_cleanup()
         if strict_gate.enabled():
@@ -1996,6 +1894,10 @@ class Window(Frameless, QWidget):
                                       "Own browser profile: separate cookies and sign-in, trackers can't link the "
                                       "site to the rest. In Firefox it also hides the time zone and fingerprint"),
                                    existing and existing.isolated)
+            private_only = switch_line(tr("Только в приватном браузере. В обычном браузере сайт не откроется, "
+                                          "чтобы его не связали с твоими аккаунтами",
+                                          "Private browser only. The site won't open in an ordinary browser, so it "
+                                          "can't be tied to your accounts"), existing and existing.private_only)
         if existing:
             import leak_check
             server = existing.profile or global_mode.pinned().get(existing.id) or self.data.get("selected")
@@ -2063,7 +1965,8 @@ class Window(Frameless, QWidget):
             extra = {"keep_server": keep.isChecked()}
             if kind == "site":
                 extra |= {"browser": browser.current(), "clean_before": fresh.isChecked(),
-                          "cache_days": period.currentData(), "isolated": isolated.isChecked()}
+                          "cache_days": period.currentData(), "isolated": isolated.isChecked(),
+                          "private_only": private_only.isChecked()}
             try:
                 rule = routing_rules.make_rule(kind, title, target.text(), profile.current(),
                                                existing.id if existing else None, **extra)
@@ -2087,7 +1990,10 @@ class Window(Frameless, QWidget):
                 self.store_policy(privacy_cleanup.CleanupPolicy(self.policy.cookies, self.policy.cache,
                                                                 tuple(sorted(sites, key=lambda item: item.domain))))
             entry.accept()
-            if rule.kind == "site" and rule.browser and not link_router.active():
+            if rule.kind == "site" and rule.private_only and not privacy_guard.settings()["private_browser"]:
+                import browser_ui
+                QTimer.singleShot(0, lambda: browser_ui.tiers_dialog(self))
+            elif rule.kind == "site" and rule.browser and not link_router.active():
                 QTimer.singleShot(0, self.offer_link_router)
         accept.clicked.connect(store_rule)
 
@@ -2449,18 +2355,22 @@ class Window(Frameless, QWidget):
             alert(self, product.NAME, str(error))
         self.snapshot.refresh()
 
-    def first_run(self):
+    def first_run(self, strict_default=True):
         holder = QWidget()
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
         strict = Switch(tr("Сразу включить строгий режим", "Turn on strict mode right away"))
-        strict.setChecked(True)
+        strict.setChecked(bool(strict_default))
         column.addWidget(strict)
         if not confirm(self, tr("Настройка", "Setup"), tr("Настроим всё за один раз", "Let's set everything up"),
                        tr("Яйцегейт будет работать в фоне и запускаться вместе с Windows, найдёт твою программу "
-                          "для VPN и подготовит брандмауэр. Windows один раз спросит разрешение администратора.",
+                          "для VPN и подготовит брандмауэр.\n\nСейчас Windows спросит разрешение администратора. "
+                          "Оно нужно один раз: чтобы брандмауэр не выпускал программы из правил мимо VPN. Всё "
+                          "остальное Яйцегейт делает с обычными правами — так безопаснее.",
                           "Yaytsegate will run in the background, start with Windows, find your VPN app and "
-                          "prepare the firewall. Windows will ask for administrator permission once."),
+                          "prepare the firewall.\n\nWindows will now ask for administrator permission. It's needed "
+                          "once, so the firewall keeps rule apps from going past the VPN. Everything else runs with "
+                          "ordinary rights, which is safer."),
                        action=tr("Настроить", "Set up"), extra=holder):
             return
         enable_strict = strict.isChecked()
@@ -2494,6 +2404,119 @@ class Window(Frameless, QWidget):
                                     (" " + tr("Брандмауэр не настроен: ", "Firewall skipped: ") + note if note else ""))
             self.snapshot.refresh()
         run_task(self, work, finished)
+
+    # ------------------------------------------------------------ overview actions
+
+    def apply_fix(self, key):
+        diagnostics.log("fix", key)
+        client = self.data.get("client")
+        if key == "launch_vpn" and client is not None:
+            run_task(self, client.launch, lambda _r, error: alert(self, product.NAME, str(error)) if error else
+                     self.snapshot.refresh())
+        elif key == "find_vpn":
+            self.find_vpn_folder()
+        elif key == "vpn_autostart":
+            self.client_start.setChecked(True)
+            self.change_client_start(True)
+        elif key == "setup":
+            self.first_run()
+        elif key == "strict":
+            if not integration.state():
+                self.first_run()
+            else:
+                self.strict_toggle.setChecked(True)
+                self.store_strict(enabled=True)
+                self.sync_firewall(prompt=True)
+        elif key == "firewall":
+            self.sync_firewall(prompt=True)
+        elif key == "kill_all":
+            if confirm(self, tr("Без VPN — без сети", "No VPN, no network"),
+                       tr("Закрывать интернет, когда VPN выключен?", "Close the internet while the VPN is off?"),
+                       tr("Пока VPN не на связи, ни одна программа не выйдет в интернет. Удобно, чтобы ничего не "
+                          "утекло случайно, но без VPN интернета не будет.",
+                          "While the VPN is down no app goes online. Nothing leaks by accident, but there's no "
+                          "internet without the VPN."), action=tr("Включить", "Turn on")):
+                self.kill_all.setChecked(True)
+                self.store_strict(kill_all=True)
+        elif key == "guard":
+            self.guard_toggle.setChecked(True)
+            self.toggle_guard(True)
+        elif key == "browsers":
+            import browser_ui
+            browser_ui.tiers_dialog(self)
+        elif key == "trackers":
+            self.tracker_toggle.setChecked(True)
+            self.store_privacy(block_trackers=True)
+            self.refresh_lists()
+            if not strict_gate.enabled():
+                self.apply_fix("strict")
+        elif key == "links":
+            self.links_toggle.setChecked(True)
+            self.store_privacy(clean_links=True)
+            self.refresh_lists()
+        elif key == "windows":
+            self.windows_toggle.setChecked(True)
+            self.toggle_windows_privacy(True)
+        self.snapshot.refresh()
+
+    def find_vpn_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, tr("Папка v2rayN", "v2rayN folder"), str(Path.home()))
+        if not folder:
+            return
+        root = Path(folder)
+        if not gate.valid_v2ray(root):
+            alert(self, "v2rayN", tr("В этой папке нет v2rayN.exe с настройками. Выбери папку, где лежит v2rayN.exe.",
+                                     "This folder has no v2rayN.exe with settings. Pick the folder with v2rayN.exe."))
+            return
+        gate.remember(root)
+        clients.invalidate()
+        self.snapshot.refresh()
+
+    def offer_protection(self, items):
+        """Once per start: suggest the important protections that are still off."""
+        if getattr(self, "offered", False) or getattr(self, "guiding", False) or "--verify" in sys.argv:
+            return
+        self.offered = True
+        settings = privacy_guard.settings()
+        if not settings["guide_done"]:
+            return
+        now = time.time()
+        snoozed = {key for key, until in (settings.get("snoozed") or {}).items()
+                   if isinstance(until, (int, float)) and until > now}
+
+        def ask():
+            import overview
+            result = overview.offer_dialog(self, items, snoozed)
+            if not result:
+                return
+            later = dict(settings.get("snoozed") or {})
+            for key in result.get("later", []):
+                later[key] = now + 3 * 24 * 3600
+            self.store_privacy(snoozed=later)
+            overview.queue(self, result.get("fix", []))
+        QTimer.singleShot(1200, ask)
+
+    def start_guide(self):
+        import guide
+        self.guiding = True
+        try:
+            guide.run(self)
+        finally:
+            self.guiding = False
+
+    def refresh_browsers(self):
+        BROWSERS[0] = 0.0
+        if getattr(self, "browser_panel", None) is not None:
+            try:
+                self.browser_panel.refresh()
+            except RuntimeError:
+                pass
+        self.snapshot.refresh()
+
+    def refresh_lists(self, force=False):
+        import filter_lists
+        run_task(self, lambda: filter_lists.refresh(force=force),
+                 lambda result, error: diagnostics.log("lists", str(error) if error else str(result)))
 
     # ------------------------------------------------------------ misc
 
@@ -2695,14 +2718,36 @@ class Window(Frameless, QWidget):
     def check_connection(self):
         self.diagnose.setEnabled(False)
 
+        def work():
+            try:
+                connection = integration.connection_report()
+            except Exception as error:
+                connection = str(error)
+            return connection + 2 * chr(10) + diagnostics.report()
+
         def finished(report, error):
             self.diagnose.setEnabled(True)
             text = report or str(error)
-            if show_dialog(self, tr("Диагностика", "Diagnostics"), tr("Подключение", "Connection"), text,
-                           actions=(("copy", tr("Скопировать отчёт", "Copy report")),
-                                    ("close", tr("Закрыть", "Close")))) == "copy":
+            choice = show_dialog(self, tr("Диагностика", "Diagnostics"), tr("Отчёт для разработчика", "Report for the developer"),
+                                 tr("Если что-то не работает, отправь этот отчёт разработчику. Имя, адреса, "
+                                    "почта и ключи серверов в нём скрыты.",
+                                    "If something doesn't work, send this report to the developer. Your name, "
+                                    "addresses, e-mail and server keys are hidden in it."),
+                                 actions=(("close", tr("Закрыть", "Close")), ("save", tr("Сохранить файл", "Save file")),
+                                          ("copy", tr("Скопировать", "Copy"))), default="copy")
+            if choice == "copy":
                 QApplication.clipboard().setText(text)
-        run_task(self, integration.connection_report, finished)
+                self.footer.setText(tr("Отчёт скопирован.", "The report is copied."))
+            elif choice == "save":
+                try:
+                    target = Path.home() / "Desktop" / f"Yaytsegate report {time.strftime('%Y-%m-%d %H-%M')}.txt"
+                    if not target.parent.is_dir():
+                        target = Path.home() / target.name
+                    target.write_text(text, encoding="utf-8")
+                    self.footer.setText(tr(f"Отчёт сохранён: {target}", f"Report saved: {target}"))
+                except OSError as failure:
+                    alert(self, tr("Диагностика", "Diagnostics"), str(failure))
+        run_task(self, work, finished)
 
     def closeEvent(self, event):
         if self.busy():
@@ -3003,6 +3048,8 @@ def trim_memory():
 
 def run_background():
     app = create_application()
+    diagnostics.install_hooks()
+    diagnostics.log("start", f"{product.VERSION} background admin={diagnostics.is_admin()}")
     app.setQuitOnLastWindowClosed(False)
     worker = RelayWorker()
     tray, menu = system_tray(app, worker)
@@ -3010,6 +3057,44 @@ def run_background():
     worker.start()
     threading.Thread(target=updates.watch, args=(Path(sys.executable).resolve(), worker.update_available.emit),
                      daemon=True).start()
+    pending = {}
+
+    def show_notices():
+        for item in strict_gate.take_notices():
+            pending.clear()
+            pending.update(item)
+            tray.showMessage(tr("Только в приватном браузере", "Private browser only"),
+                             tr(f"«{item['name']}» не открылся в обычном браузере, чтобы его не связали с тобой. "
+                                f"Нажми, чтобы открыть в {Path(item['browser']).stem}.",
+                                f"“{item['name']}” didn't open in an ordinary browser so it can't be tied to you. "
+                                f"Click to open it in {Path(item['browser']).stem}."),
+                             QSystemTrayIcon.MessageIcon.Information, 8000)
+
+    def open_privately():
+        if pending.get("browser") and pending.get("url"):
+            try:
+                subprocess.Popen([pending["browser"], pending["url"]], close_fds=True)
+            except OSError as error:
+                diagnostics.log_error("private open", error)
+    tray.messageClicked.connect(open_privately)
+    notices = QTimer(app, interval=1500)
+    notices.timeout.connect(show_notices)
+    notices.start()
+    def refresh_lists():
+        settings = privacy_guard.settings()
+        if settings["block_trackers"] or settings["clean_links"]:
+            import filter_lists
+
+            def work():
+                try:
+                    diagnostics.log("lists", str(filter_lists.refresh()))
+                except Exception as error:
+                    diagnostics.log("lists", f"{type(error).__name__}: {error}")
+            threading.Thread(target=work, daemon=True).start()
+    lists = QTimer(app, interval=6 * 3600 * 1000)
+    lists.timeout.connect(refresh_lists)
+    lists.start()
+    QTimer.singleShot(90_000, refresh_lists)
     trimmer = QTimer(app, interval=30_000)
     trimmer.timeout.connect(lambda: None if menu.isVisible() else trim_memory())
     trimmer.start()
@@ -3041,6 +3126,8 @@ def apply_install_location(*, allow_same=False):
 
 def main():
     app = create_application()
+    diagnostics.install_hooks()
+    diagnostics.log("start", f"{product.VERSION} window {sys.argv[1:]} admin={diagnostics.is_admin()}")
     args = sys.argv[1:]
     ENV.mkdir(parents=True, exist_ok=True)
     if args == ["--apply-update"]:
@@ -3051,6 +3138,9 @@ def main():
         return open_rule(args[1])
     if args == ["--turn-off"]:
         return turn_off()
+    if args == ["--updated"]:
+        diagnostics.log("update", f"now {product.VERSION}")
+        return 0
     verify = len(args) == 2 and args[0] == "--verify"
     if not verify:
         lock = QLockFile(str(ENV / "settings.lock"))
@@ -3085,7 +3175,9 @@ def main():
     show_window(window)
     if verify:
         QTimer.singleShot(2500, lambda: app.exit(0 if window.grab().save(args[1]) else 1))
-    elif args == ["--first-run"] or (getattr(sys, "frozen", False) and not integration.state() and not DISABLED.exists()):
+    elif args == ["--first-run"] or not privacy_guard.settings()["guide_done"]:
+        QTimer.singleShot(400, window.start_guide)
+    elif getattr(sys, "frozen", False) and not integration.state() and not DISABLED.exists():
         QTimer.singleShot(0, window.first_run)
     else:
         QTimer.singleShot(1800, lambda: window.offer_firewall())

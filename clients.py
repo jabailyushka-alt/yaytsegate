@@ -88,6 +88,7 @@ class Server:
     approval: tuple
     client: str = "v2rayn"
     risk: str = ""  # why the server is weak, "" when it is fine
+    bare_tls: bool = False  # TLS or Reality without a uTLS fingerprint
 
 
 @dataclass
@@ -129,6 +130,8 @@ def save_preferences(**changes):
 
 def chosen_key():
     value = preferences().get("client")
+    if isinstance(value, str) and value.casefold() == "other:yaytsegate":
+        return None   # an older version could pick itself by mistake
     return value if isinstance(value, str) else None
 
 
@@ -298,6 +301,20 @@ def process_tree(process):
     return pids
 
 
+def ours(pid):
+    """Yaytsegate's own processes: its strict-mode gate holds the system proxy port, but it is no VPN client."""
+    import product
+    try:
+        process = psutil.Process(pid)
+        names = {process.name().casefold()}
+        parent = process.parent()
+        if parent:
+            names.add(parent.name().casefold())
+    except (psutil.Error, OSError):
+        return False
+    return product.EXECUTABLE.casefold() in names or (pid == os.getpid())
+
+
 def discover(max_age=5.0):
     with _lock:
         if time.monotonic() - _cache["time"] < max_age:
@@ -331,7 +348,7 @@ def scan():
     ports = listening()
     proxy_port = system_proxy_port()
     owner = next((pid for pid, values in ports.items() if proxy_port in values), None)
-    if owner and not any(owner in item.pids for item in found.values()):
+    if owner and owner != os.getpid() and not any(owner in item.pids for item in found.values())             and not ours(owner):
         try:
             process = psutil.Process(owner)
             parent = process.parent()
@@ -352,6 +369,8 @@ def scan():
             if exe:
                 found[known.key] = Detected(known.key, known.name, known.family, exe)
     root = gate.root()
+    if not gate.valid_v2ray(root):
+        root = gate.find_v2ray(deep=True)
     if gate.valid_v2ray(root):
         item = found.setdefault("v2rayn", Detected("v2rayn", "v2rayN", "v2rayn"))
         item.exe = root / gate.V2RAY_NAME
@@ -435,6 +454,14 @@ class Backend:
         return f"{self.name} · {self.status()}"
 
 
+def v2rayn_core(root):
+    try:
+        data = json.loads((gate.configs(root) / "guiNConfig.json").read_bytes())
+        return data.get("CoreBasicItem") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 class V2rayN(Backend):
     family = "v2rayn"
 
@@ -443,14 +470,16 @@ class V2rayN(Backend):
         self.root = Path(detected.exe).parent
 
     def stamp(self):
-        folder = self.root / "guiConfigs"
+        folder = gate.configs(self.root)
         return (self.root, *((path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
                              for path in (folder / "guiNDB.db", folder / "guiNDB.db-wal")))
 
     def servers(self):
         import catalog
+        rows = catalog.profiles(self.root)
+        default = (v2rayn_core(self.root).get("DefFingerprint") or "") if any(row.bare_tls for row in rows) else ""
         return [Server(row.id, row.name, row.group, row.address, row.port, row.transport, row.approval,
-                       risk=row.risk) for row in catalog.profiles(self.root)]
+                       risk=row.risk, bare_tls=row.bare_tls and not default) for row in rows]
 
     def selected(self):
         import catalog
@@ -504,7 +533,7 @@ class V2rayN(Backend):
 
     def proxy_port(self):
         try:
-            config = json.loads((self.root / "guiConfigs" / "guiNConfig.json").read_bytes())
+            config = json.loads((gate.configs(self.root) / "guiNConfig.json").read_bytes())
             inbound = config.get("Inbound") or config.get("inbound") or []
             port = inbound[0].get("LocalPort") if inbound else None
             if isinstance(port, int) and port > 0:

@@ -19,6 +19,7 @@ class Profile:
     transport: str
     approval: tuple
     risk: str = ""
+    bare_tls: bool = False   # TLS or Reality without a browser fingerprint (uTLS): easier to spot
 
 
 def weak_cipher(method):
@@ -44,7 +45,8 @@ def risk(kind, stream, method="", insecure=False):
 
 
 def db(root):
-    path = root / "guiConfigs" / "guiNDB.db"
+    import gate
+    path = gate.configs(root) / "guiNDB.db"
     connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.12)
     connection.row_factory = sqlite3.Row
     return closing(connection)
@@ -59,12 +61,15 @@ def profile(row):
     field = lambda name: row[name] if name in keys else None
     weak = risk(field("ConfigType"), field("StreamSecurity"), field("Security"),
                 str(field("AllowInsecure") or "").casefold() in ("true", "1"))
+    secured = str(field("StreamSecurity") or "").casefold() in ("tls", "reality")
     return Profile(row["IndexId"], row["Remarks"] or address, row["GroupName"] or "",
-                   address, port, transport, (row["IndexId"], digest), weak)
+                   address, port, transport, (row["IndexId"], digest), weak,
+                   secured and not field("Fingerprint"))
 
 
 def selected(root):
-    file = root / "guiConfigs" / "guiNConfig.json"
+    import gate
+    file = gate.configs(root) / "guiNConfig.json"
     value = json.loads(file.read_bytes())["IndexId"]
     if not isinstance(value, str) or not value:
         raise ValueError(tr("Не выбран профиль v2rayN.", "No v2rayN profile is selected."))

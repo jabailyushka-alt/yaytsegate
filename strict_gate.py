@@ -207,6 +207,20 @@ class Policy:
                 return rule
         return None
 
+    def not_private(self, rule, host, exe):
+        """A private-only site asked for by an ordinary browser: refused, with a notice offering the private one."""
+        import browser_roles
+        if Path(exe).name.casefold() not in browser_roles.BROWSER_EXES:
+            return None
+        private = self.cached("private", 10.0, browser_roles.private_exe)
+        if not private or os.path.normcase(os.path.abspath(private)) == os.path.normcase(os.path.abspath(exe)):
+            return None
+        notice(host, rule, private)
+        return Decision("block", tr(f"«{rule.name}» открывается только в приватном браузере "
+                                    f"({Path(private).stem}). Так этот сайт не свяжут с тобой.",
+                                    f"“{rule.name}” opens only in the private browser ({Path(private).stem}), "
+                                    "so the site can't be tied to you."), rule)
+
     def profile(self, rule):
         import global_mode
         return global_mode.rule_profile(rule, self.approvals())
@@ -223,6 +237,10 @@ class Policy:
         if name and name in self.cached("bypass", 5.0, lambda: set(self.bypass())):
             return Decision("direct")
         rule = self.rule_for(host, exe)
+        if rule is not None and getattr(rule, "private_only", False) and name:
+            refusal = self.not_private(rule, host, exe)
+            if refusal:
+                return refusal
         if rule is None and self.cached("trackers", 3.0, trackers_blocked):
             import privacy_guard
             if privacy_guard.is_tracker(host):
@@ -252,6 +270,8 @@ class Policy:
             try:
                 self.prepare(profile)
             except Exception as error:
+                import diagnostics
+                diagnostics.log_error("strict switch", error)
                 return Decision("block", tr(f"Не удалось включить сервер для «{rule.name}»: {error}",
                                             f"Could not switch the server for “{rule.name}”: {error}"), rule)
             self.last_switch = (time.monotonic(), profile)
@@ -260,6 +280,29 @@ class Policy:
                 return Decision("block", tr("Нужный сервер не подтвердил подключение.",
                                             "The required server did not confirm the connection."), rule)
             return Decision("vpn", rule=rule)
+
+
+NOTICES = []
+NOTICE_LOCK = threading.Lock()
+_LAST_NOTICE = {}
+
+
+def notice(host, rule, browser):
+    """Remember a refused private-only site for the tray, at most once a minute per site."""
+    now = time.monotonic()
+    if now - _LAST_NOTICE.get(rule.id, -999) < 60:
+        return
+    _LAST_NOTICE[rule.id] = now
+    with NOTICE_LOCK:
+        NOTICES.append({"host": host, "name": rule.name, "browser": browser, "url": rule.target})
+        del NOTICES[:-5]
+
+
+def take_notices():
+    with NOTICE_LOCK:
+        items = list(NOTICES)
+        NOTICES.clear()
+    return items
 
 
 def trackers_blocked():

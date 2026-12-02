@@ -7,6 +7,7 @@ prompt); afterwards the app asks that task to resync the rules without prompting
 import base64
 import os
 from pathlib import Path
+import sys
 import time
 
 import automatic
@@ -42,37 +43,78 @@ def sync_script():
     )
 
 
+def hidden_host():
+    """conhost --headless runs PowerShell without the console window that otherwise flashes for a moment."""
+    host = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "conhost.exe"
+    try:
+        build = sys.getwindowsversion().build
+    except AttributeError:
+        build = 0
+    return host if host.is_file() and build >= 18362 else None
+
+
+def launch(code):
+    """(program, arguments) that run this PowerShell code without a window."""
+    arguments = f"-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded(code)}"
+    host = hidden_host()
+    if host:
+        return str(host), f'--headless "{integration.PS}" {arguments}'
+    return str(integration.PS), arguments
+
+
+def current_user():
+    """DOMAIN\\user of the person at the keyboard. An elevated PowerShell may run as another (admin) account,
+    so the name is taken here, before elevation."""
+    domain, user = os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", "")
+    return f"{domain}\\{user}" if domain and user else user
+
+
 def encoded(code):
     return base64.b64encode(code.encode("utf-16-le")).decode("ascii")
 
 
 def elevated(code, stage):
     """Run PowerShell code with administrator rights: one UAC prompt."""
-    inner = encoded(code)
+    program, arguments = launch(code)
     integration.ps(
-        f"$p=Start-Process -FilePath {integration.literal(integration.PS)} -Verb RunAs -Wait -PassThru "
-        f"-WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{inner}'; "
+        f"$p=Start-Process -FilePath {integration.literal(program)} -Verb RunAs -Wait -PassThru "
+        f"-WindowStyle Hidden -ArgumentList {integration.literal(arguments)}; "
         "if($p.ExitCode){ throw ('exit '+$p.ExitCode) }", stage)
 
 
-def helper_installed():
+def helper_state():
+    """"missing", "old" (opens a console window or runs as another account) or "ok"."""
     try:
         output = integration.ps(
             f"$t=Get-ScheduledTask -TaskName {integration.literal(HELPER)} -TaskPath '\\' -ErrorAction SilentlyContinue; "
-            "if($t){'yes'}", tr("Проверка помощника брандмауэра", "Checking the firewall helper"))
-        return output.strip() == "yes"
+            "if($t){ $t.Actions[0].Execute + '|' + $t.Principal.UserId }",
+            tr("Проверка помощника брандмауэра", "Checking the firewall helper")).strip()
     except OSError:
-        return False
+        return "missing"
+    if not output:
+        return "missing"
+    execute, _sep, user = output.partition("|")
+    wanted_host = hidden_host()
+    if wanted_host and Path(execute).name.casefold() != "conhost.exe":
+        return "old"
+    own = os.environ.get("USERNAME", "").casefold()
+    if own and user and user.split("\\")[-1].casefold() != own:
+        return "old"
+    return "ok"
+
+
+def helper_installed():
+    return helper_state() != "missing"
 
 
 def install_helper():
     """Register the elevated helper task and apply the current list (asks for admin rights once)."""
-    action = encoded(sync_script())
+    program, arguments = launch(sync_script())
     code = (
         f"$task={integration.literal(HELPER)}; "
-        "$user=[Security.Principal.WindowsIdentity]::GetCurrent().Name; "
-        f"$a=New-ScheduledTaskAction -Execute {integration.literal(integration.PS)} "
-        f"-Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {action}'; "
+        f"$user={integration.literal(current_user())}; "
+        f"$a=New-ScheduledTaskAction -Execute {integration.literal(program)} "
+        f"-Argument {integration.literal(arguments)}; "
         "$p=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest; "
         "$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
         "-MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2); "
@@ -110,22 +152,26 @@ def in_sync(programs=None):
 def sync(programs=None, *, allow_prompt=True):
     """Bring the firewall in line with the rules. Returns the number of blocked apps."""
     programs = wanted() if programs is None else programs
+    import diagnostics
     automatic.write_json(WANTED, programs)
     RESULT.unlink(missing_ok=True)
-    if helper_installed():
+    state = helper_state()
+    diagnostics.log("firewall", f"sync start: {len(programs)} apps, helper {state}, prompt {allow_prompt}")
+    if state == "ok" or (state == "old" and not allow_prompt):
         integration.ps(f"Start-ScheduledTask -TaskPath '\\' -TaskName {integration.literal(HELPER)}",
                        tr("Обновление брандмауэра", "Updating the firewall"))
-        deadline = time.monotonic() + 25
-        while time.monotonic() < deadline and not RESULT.exists():
-            time.sleep(.3)
     elif allow_prompt:
-        install_helper()
+        install_helper()   # registers the task and starts it once
     else:
         raise OSError(tr("Помощник брандмауэра не установлен.", "The firewall helper is not installed."))
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not RESULT.exists():
+        time.sleep(.3)
     try:
         result = RESULT.read_text(encoding="utf-8-sig").strip()
     except OSError:
         raise OSError(tr("Брандмауэр не ответил.", "The firewall did not respond.")) from None
+    diagnostics.log("firewall", "sync result: " + result[:300])
     if not result.startswith("ok"):
         raise OSError(result.removeprefix("error ").strip())
     return int(result.split()[1])

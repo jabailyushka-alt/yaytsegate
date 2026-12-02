@@ -104,6 +104,12 @@ QLabel#warning { color: %(orange)s; }
 QLabel#topTitle { color: %(text2)s; font-size: 13px; }
 QLabel#tag { background: %(tag)s; border-radius: 4px; padding: 1px 7px; font-size: 12px; color: %(text)s; }
 QFrame#callout { background: %(callout)s; border-radius: 8px; }
+QFrame#card { background: %(callout)s; border-radius: 10px; }
+QFrame#tile { background: %(callout)s; border-radius: 10px; }
+QFrame#tile:hover { background: %(hover)s; }
+QFrame#tourBubble { background: %(dialog)s; border: 1px solid %(border)s; border-radius: 12px; }
+QPlainTextEdit { background: %(input)s; border: 1px solid %(border)s; border-radius: 8px; padding: 6px 8px; }
+QPlainTextEdit:focus { border: 1px solid %(focus)s; }
 QFrame#row { background: transparent; border: none; border-radius: 8px; }
 QLabel#prop { color: %(text2)s; font-size: 14px; min-width: 110px; }
 QFrame#row:hover { background: %(hover)s; }
@@ -726,8 +732,120 @@ def icon(name, color=None, filled=False):
         circle(12, 12, 8.5)
         for x, y in ((9, 8), (15, 10), (8, 14), (13, 16)):
             circle(x, y, .55)
+    elif name == "egg":
+        egg = QPainterPath()
+        egg.moveTo(12, 3)
+        egg.cubicTo(16.5, 3, 19.5, 10, 19.5, 14)
+        egg.cubicTo(19.5, 18.5, 16, 21, 12, 21)
+        egg.cubicTo(8, 21, 4.5, 18.5, 4.5, 14)
+        egg.cubicTo(4.5, 10, 7.5, 3, 12, 3)
+        p.drawPath(egg)
+        p.drawLine(QPointF(5.5, 9.5), QPointF(18.5, 9.5))       # the hat's brim
+        p.drawPolyline(QPolygonF([QPointF(8, 9.5), QPointF(9, 4.8), QPointF(15, 4.8), QPointF(16, 9.5)]))
+        line((9, 13), (11, 13))                                  # dark glasses
+        line((13, 13), (15, 13))
+    elif name == "wall":
+        box(3, 5, 18, 14, 1.5)
+        line((3, 9.7), (21, 9.7))
+        line((3, 14.3), (21, 14.3))
+        line((9, 5), (9, 9.7))
+        line((15, 5), (15, 9.7))
+        line((12, 9.7), (12, 14.3))
+        line((7, 14.3), (7, 19))
+        line((17, 14.3), (17, 19))
+    elif name == "plug":
+        line((9, 3), (9, 8))
+        line((15, 3), (15, 8))
+        box(6, 8, 12, 6, 2)
+        line((12, 14), (12, 17), (12, 21))
+    elif name == "block":
+        circle(12, 12, 8.5)
+        line((6, 18), (18, 6))
+    elif name == "link":
+        box(3, 9, 9, 6, 3)
+        box(12, 9, 9, 6, 3)
+        line((9, 12), (15, 12))
+    elif name == "windows":
+        for x, y in ((4, 4), (12.8, 4), (4, 12.8), (12.8, 12.8)):
+            box(x, y, 7.2, 7.2, 1)
+    elif name == "help":
+        circle(12, 12, 9)
+        path = QPainterPath()
+        path.moveTo(9.3, 9.6)
+        path.cubicTo(9.3, 6.6, 14.7, 6.6, 14.7, 9.6)
+        path.cubicTo(14.7, 11.6, 12, 11.6, 12, 14)
+        p.drawPath(path)
+        circle(12, 17, .35)
+    elif name == "eye":
+        path = QPainterPath()
+        path.moveTo(2.5, 12)
+        path.quadTo(12, 3, 21.5, 12)
+        path.quadTo(12, 21, 2.5, 12)
+        p.drawPath(path)
+        circle(12, 12, 3)
+    elif name == "check":
+        line((5, 12.5), (10, 17.5), (19, 7))
+    elif name == "download":
+        line((12, 3), (12, 15))
+        line((7, 10.5), (12, 15.5), (17, 10.5))
+        line((4, 20), (20, 20))
     p.end()
     return QIcon(pixmap)
+
+
+def spy_egg(size, coat=None, shell=None):
+    """The mascot: an egg in a hat and a coat with dark glasses, the incognito sign of Yaytsegate."""
+    coat = QColor(coat or "#8a6a4f")      # a trench coat
+    hat_color = QColor("#3d4250")
+    glasses = QColor("#22252c")
+    shell = QColor(shell or "#f4e2c6")
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(size / 100, size / 100)
+    p.setPen(Qt.PenStyle.NoPen)
+    egg = QPainterPath()                       # the egg
+    egg.moveTo(50, 14)
+    egg.cubicTo(70, 14, 82, 44, 82, 60)
+    egg.cubicTo(82, 80, 68, 92, 50, 92)
+    egg.cubicTo(32, 92, 18, 80, 18, 60)
+    egg.cubicTo(18, 44, 30, 14, 50, 14)
+    p.setBrush(shell)
+    p.drawPath(egg)
+    p.setBrush(QColor(255, 255, 255, 110))
+    p.drawEllipse(QPointF(36, 47), 4, 6)
+    collar = QPainterPath()                    # the coat with its turned-up collar
+    collar.moveTo(19, 66)
+    collar.cubicTo(30, 70, 40, 66, 50, 80)
+    collar.cubicTo(60, 66, 70, 70, 81, 66)
+    collar.cubicTo(80, 82, 67, 93, 50, 93)
+    collar.cubicTo(33, 93, 20, 82, 19, 66)
+    p.setBrush(coat)
+    p.drawPath(collar)
+    p.setBrush(QColor(255, 255, 255, 60))
+    p.drawEllipse(QPointF(50, 86), 1.8, 1.8)
+    p.drawEllipse(QPointF(50, 79), 1.8, 1.8)
+    p.setBrush(hat_color)                      # the hat
+    p.drawRoundedRect(QRectF(14, 36, 72, 7), 3.5, 3.5)
+    hat = QPainterPath()
+    hat.moveTo(27, 38)
+    hat.cubicTo(27, 22, 32, 10, 50, 13)
+    hat.cubicTo(68, 10, 73, 22, 73, 38)
+    hat.closeSubpath()
+    p.drawPath(hat)
+    p.setBrush(QColor("#c9a46a"))
+    p.drawRect(QRectF(27.5, 31, 45, 5))
+    p.setBrush(glasses)                        # dark glasses
+    p.drawRoundedRect(QRectF(29, 50, 17, 10), 4, 4)
+    p.drawRoundedRect(QRectF(54, 50, 17, 10), 4, 4)
+    p.drawRect(QRectF(45, 53, 10, 2.4))
+    p.setBrush(QColor(255, 255, 255, 90))
+    p.drawEllipse(QPointF(34, 53.5), 2.2, 1.6)
+    p.drawEllipse(QPointF(59, 53.5), 2.2, 1.6)
+    p.end()
+    return pixmap
 
 
 def icon_button(symbol, tooltip, text="", *, style="icon", color=None):

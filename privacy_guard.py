@@ -37,7 +37,6 @@ CHROMIUM_LEVELS = {
                "PrivacySandboxSiteEnabledAdsEnabled": (DWORD, 0),
                "PrivacySandboxAdMeasurementEnabled": (DWORD, 0),
                "PrivacySandboxPromptEnabled": (DWORD, 0),
-               "MetricsReportingEnabled": (DWORD, 0),
                "SearchSuggestEnabled": (DWORD, 0),
                "UrlKeyedAnonymizedDataCollectionEnabled": (DWORD, 0)},
 }
@@ -53,7 +52,55 @@ FIREFOX_LEVELS = {
                "network.http.speculative-parallel-limit": 0,
                "browser.search.suggest.enabled": False},
 }
+# The private browser's own options: written only for the browser picked as private.
+CHROMIUM_LEVELS |= {
+    "private.always_private": {"IncognitoModeAvailability": (DWORD, 2)},       # incognito only
+    "private.no_saving": {"PasswordManagerEnabled": (DWORD, 0), "AutofillAddressEnabled": (DWORD, 0),
+                          "AutofillCreditCardEnabled": (DWORD, 0), "SavingBrowserHistoryDisabled": (DWORD, 1)},
+    "private.no_account": {"BrowserSignin": (DWORD, 0), "SyncDisabled": (DWORD, 1)},
+    "private.https_only": {"HttpsOnlyMode": (TEXT, "force_enabled")},
+    "private.less_tracking": dict(CHROMIUM_LEVELS["strict"]),
+    "private.fingerprint": {},
+}
+# Firefox values follow arkenfox user.js (MIT, github.com/arkenfox/user.js).
+FIREFOX_LEVELS |= {
+    "private.always_private": {"browser.privatebrowsing.autostart": True},
+    "private.no_saving": {"signon.rememberSignons": False, "browser.formfill.enable": False,
+                          "places.history.enabled": False, "extensions.formautofill.addresses.enabled": False,
+                          "extensions.formautofill.creditCards.enabled": False},
+    "private.no_account": {},
+    "private.https_only": {"dom.security.https_only_mode": True},
+    "private.less_tracking": dict(FIREFOX_LEVELS["strict"]) | {
+        "network.http.referer.XOriginTrimmingPolicy": 2, "browser.send_pings": False,
+        "browser.urlbar.speculativeConnect.enabled": False, "browser.places.speculativeConnect.enabled": False,
+        "network.IDN_show_punycode": True},
+    # Firefox refuses privacy.resistFingerprinting through policy; FPP (Fx141+) and strict blocking are allowed.
+    "private.fingerprint": {"privacy.fingerprintingProtection": True,
+                            "browser.contentblocking.category": "strict"},
+}
+# Brave's own policies (brave-core policy_definitions), added to the Chromium values for Brave only.
+BRAVE_LEVELS = {
+    "strict": {"BraveRewardsDisabled": (DWORD, 1), "BraveWalletDisabled": (DWORD, 1),
+               "BraveVPNDisabled": (DWORD, 1), "BraveAIChatEnabled": (DWORD, 0), "BraveNewsDisabled": (DWORD, 1),
+               "BraveP3AEnabled": (DWORD, 0), "BraveStatsPingEnabled": (DWORD, 0),
+               "BraveWebDiscoveryEnabled": (DWORD, 0), "BraveDeAmpEnabled": (DWORD, 1),
+               "BraveDebouncingEnabled": (DWORD, 1), "BraveTrackingQueryParametersFilteringEnabled": (DWORD, 1),
+               "BraveGlobalPrivacyControlEnabled": (DWORD, 1)},
+    "private.no_saving": {"DefaultBraveRemember1PStorageSetting": (DWORD, 2)},      # forget a site once closed
+    "private.https_only": {"DefaultBraveHttpsUpgradeSetting": (DWORD, 2)},
+    "private.fingerprint": {"DefaultBraveFingerprintingV2Setting": (DWORD, 3), "BraveReduceLanguageEnabled": (DWORD, 1)},
+}
+BRAVE_LEVELS["private.less_tracking"] = dict(BRAVE_LEVELS["strict"]) | {
+    "DefaultBraveAdblockSetting": (DWORD, 2), "DefaultBraveReferrersSetting": (DWORD, 2)}
+
+
+def chromium_values(level, name):
+    return CHROMIUM_LEVELS[level] | (BRAVE_LEVELS.get(level, {}) if name == "Brave" else {})
 FIREFOX_VALUES = {
+    "private.always_private": {}, "private.no_saving": {"DisableFormHistory": (DWORD, 1)},
+    "private.no_account": {"DisableFirefoxAccounts": (DWORD, 1)}, "private.https_only": {},
+    "private.less_tracking": {"DisableTelemetry": (DWORD, 1), "DisableFirefoxStudies": (DWORD, 1)},
+    "private.fingerprint": {},
     "guard": {},
     "strict": {"DisableTelemetry": (DWORD, 1), "DisableFirefoxStudies": (DWORD, 1),
                "EnableTrackingProtection": (TEXT, '{"Value": true, "Cryptomining": true, "Fingerprinting": true, '
@@ -99,7 +146,8 @@ SHARE_TAGS = {"youtube.com": {"si", "pp", "feature"}, "youtu.be": {"si", "featur
 # ------------------------------------------------------------------ settings
 
 DEFAULTS = {"browser_guard": False, "browser_strict": False, "windows_privacy": False,
-            "block_trackers": False, "clean_links": True}
+            "block_trackers": False, "clean_links": True, "private_browser": "", "daily_browser": "", "stealth_browser": "",
+            "private_options": {}, "guide_done": False}
 
 
 def settings():
@@ -122,8 +170,10 @@ def update(**changes):
 # ------------------------------------------------------------------ trackers and links
 
 def is_tracker(host):
+    """The built-in short list first, then HaGeZi's list when it has been downloaded."""
+    import filter_lists
     host = (host or "").casefold().strip(".")
-    return any(host == item or host.endswith("." + item) for item in TRACKERS)
+    return any(host == item or host.endswith("." + item) for item in TRACKERS) or filter_lists.listed(host)
 
 
 def clean_link(url):
@@ -132,7 +182,17 @@ def clean_link(url):
         parts = urlsplit(url)
     except ValueError:
         return url
-    if parts.scheme not in ("http", "https") or not parts.query:
+    if parts.scheme not in ("http", "https"):
+        return url
+    import filter_lists
+    original = url
+    url, extra = filter_lists.apply_links(url, lambda _name: True)
+    if url != original:
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return original
+    if not parts.query:
         return url
     host = (parts.hostname or "").casefold().removeprefix("www.").removeprefix("m.")
     share = set()
@@ -142,7 +202,7 @@ def clean_link(url):
     pairs = parse_qsl(parts.query, keep_blank_values=True)
     kept = [(key, value) for key, value in pairs
             if key.casefold() not in TRACKING_PARAMS and key.casefold() not in share
-            and not key.casefold().startswith(TRACKING_PREFIXES)]
+            and not key.casefold().startswith(TRACKING_PREFIXES) and extra(key)]
     if len(kept) == len(pairs):
         return url
     return urlunsplit(parts._replace(query=urlencode(kept, doseq=True)))
@@ -174,29 +234,44 @@ def firefox_prefs(root=POLICIES):
     return data if isinstance(data, dict) else {}
 
 
-def level_status(level, root=POLICIES):
+def _targets(only):
+    return {name: path for name, path in CHROMIUM.items() if only is None or name in only}, \
+        only is None or "Firefox" in only
+
+
+def level_status(level, root=POLICIES, only=None):
     """{browser: True when all of this level's settings are in place}."""
     status = {}
-    for name, path in CHROMIUM.items():
-        status[name] = all(_read(root + "\\" + path, value) == data
-                           for value, (_kind, data) in CHROMIUM_LEVELS[level].items())
+    chromium, firefox = _targets(only)
+    for name, path in chromium.items():
+        values = chromium_values(level, name)
+        status[name] = bool(values) and all(_read(root + "\\" + path, value) == data
+                                            for value, (_kind, data) in values.items())
     prefs = firefox_prefs(root)
-    status["Firefox"] = all(isinstance(prefs.get(name), dict) and prefs[name].get("Value") == value
+    status["Firefox"] = bool(FIREFOX_LEVELS[level] or FIREFOX_VALUES[level]) and all(isinstance(prefs.get(name), dict) and prefs[name].get("Value") == value
                             for name, value in FIREFOX_LEVELS[level].items()) and \
         all(_read(root + "\\" + FIREFOX, value) == data for value, (_kind, data) in FIREFOX_VALUES[level].items())
+    if not firefox:
+        status.pop("Firefox")
     return status
 
 
-def apply_level(level, root=POLICIES):
-    for path in CHROMIUM.values():
+def apply_level(level, root=POLICIES, only=None):
+    chromium, firefox = _targets(only)
+    for name, path in chromium.items():
+        if not chromium_values(level, name):
+            continue
         with _key(root + "\\" + path, write=True) as key:
-            for value, (kind, data) in CHROMIUM_LEVELS[level].items():
+            for value, (kind, data) in chromium_values(level, name).items():
                 reg.SetValueEx(key, value, 0, kind, data)
+    if not firefox or not (FIREFOX_LEVELS[level] or FIREFOX_VALUES[level]):
+        return
     prefs = firefox_prefs(root)
     for name, value in FIREFOX_LEVELS[level].items():
         prefs[name] = {"Value": value, "Status": "locked"}
     with _key(root + "\\" + FIREFOX, write=True) as key:
-        reg.SetValueEx(key, "Preferences", 0, reg.REG_MULTI_SZ, [json.dumps(prefs, indent=1)])
+        if prefs:
+            reg.SetValueEx(key, "Preferences", 0, reg.REG_MULTI_SZ, [json.dumps(prefs, indent=1)])
         for value, (kind, data) in FIREFOX_VALUES[level].items():
             reg.SetValueEx(key, value, 0, kind, data)
 
@@ -214,10 +289,10 @@ def _drop_if_empty(path):
 
 def remove_level(level, root=POLICIES):
     """Take back only the values this level wrote; anything else in the browsers' policies stays."""
-    for path in CHROMIUM.values():
+    for name, path in CHROMIUM.items():
         try:
             with _key(root + "\\" + path, write=True) as key:
-                for value, (_kind, data) in CHROMIUM_LEVELS[level].items():
+                for value, (_kind, data) in chromium_values(level, name).items():
                     if _read(root + "\\" + path, value) == data:
                         reg.DeleteValue(key, value)
         except OSError:
@@ -262,6 +337,120 @@ def set_guard(on, root=POLICIES):
 def set_strict(on, root=POLICIES):
     apply_level("strict", root) if on else remove_level("strict", root)
     update(browser_strict=bool(on))
+    sync_private(root)
+
+
+# ------------------------------------------------------------------ private and everyday browser
+
+def private_levels():
+    return [level for level in CHROMIUM_LEVELS if level.startswith("private.")]
+
+
+def sync_private(root=POLICIES):
+    """Write the private browser's options for that browser only, and take them off every other one.
+    Levels share some values, so the guard and the strict level are put back afterwards."""
+    import browser_roles
+    data = settings()
+    had_any = any(any(level_status(level, root).values()) for level in private_levels()
+                  if CHROMIUM_LEVELS[level] or FIREFOX_LEVELS[level])
+    name = data["private_browser"]
+    target = browser_roles.policy_name(name)
+    if not had_any and not target:
+        return
+    for level in private_levels():
+        remove_level(level, root)
+    if data["browser_guard"]:
+        apply_level("guard", root)
+    if data["browser_strict"]:
+        apply_level("strict", root)
+    if not target:
+        return
+    chosen = browser_roles.DEFAULT_OPTIONS | (data["private_options"] or {})
+    for option, on in chosen.items():
+        if on and browser_roles.supports(name, option):
+            apply_level("private." + option, root, only={target})
+
+
+def private_applied(root=POLICIES):
+    """{option: True when it is in place for the private browser}."""
+    import browser_roles
+    data = settings()
+    name = data["private_browser"]
+    target = browser_roles.policy_name(name)
+    if not target:
+        return {}
+    return {option: all(level_status("private." + option, root, only={target}).values())
+            for option in browser_roles.OPTION_KEYS if browser_roles.supports(name, option)}
+
+
+def set_roles(root=POLICIES, **changes):
+    """private_browser, daily_browser (browser names) and private_options {option: bool}."""
+    update(**changes)
+    sync_private(root)
+
+
+# ------------------------------------------------------------------ the everyday browser's ad blocker
+
+UBLOCK = {
+    "Firefox": ("uBlock0@raymondhill.net",
+                {"installation_mode": "normal_installed", "private_browsing": True,
+                 "install_url": "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"}),
+    # uBlock Origin Lite from the Chrome Web Store (other stores are refused on PCs outside a domain).
+    "Google Chrome": ("ddkjiahejlhfcafbddmgiahcphecmpfh",
+                      {"installation_mode": "normal_installed",
+                       "update_url": "https://clients2.google.com/service/update2/crx"}),
+}
+
+
+def _extension_settings(path):
+    raw = _read(path, "ExtensionSettings")
+    text = "\n".join(raw) if isinstance(raw, list) else raw if isinstance(raw, str) else ""
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        return None   # someone else's broken value: leave it alone
+    return data if isinstance(data, dict) else None
+
+
+def _policy_path(name, root):
+    return root + "\\" + (FIREFOX if name == "Firefox" else CHROMIUM.get(name, ""))
+
+
+def set_blocker(name, on, root=POLICIES):
+    """Install (or take back) the ad blocker in this browser through its own ExtensionSettings policy.
+    Only the entry Yaytsegate added is ever removed. Returns True when it is in place."""
+    if name not in UBLOCK:
+        return False
+    ident, entry = UBLOCK[name]
+    path = _policy_path(name, root)
+    data = _extension_settings(path)
+    if data is None:
+        return False
+    if on:
+        if ident in data:
+            return True
+        data[ident] = entry
+    else:
+        if data.get(ident) != entry:
+            return False
+        data.pop(ident)
+    with _key(path, write=True) as key:
+        if not data:
+            reg.DeleteValue(key, "ExtensionSettings")
+        elif name == "Firefox":
+            reg.SetValueEx(key, "ExtensionSettings", 0, reg.REG_MULTI_SZ, [json.dumps(data, indent=1)])
+        else:
+            reg.SetValueEx(key, "ExtensionSettings", 0, TEXT, json.dumps(data))
+    if not data:
+        _drop_if_empty(path)
+    return on
+
+
+def blocker_status(name, root=POLICIES):
+    if name not in UBLOCK:
+        return None
+    data = _extension_settings(_policy_path(name, root)) or {}
+    return UBLOCK[name][0] in data
 
 
 # ------------------------------------------------------------------ traces

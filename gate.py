@@ -18,6 +18,79 @@ COMMON_FOLDERS = ("Program Files/v2rayN", "Program Files (x86)/v2rayN", "Program
                   "Soft/v2rayN", "Tools/v2rayN")
 
 
+def configs(root):
+    """v2rayN's settings folder. Usually next to v2rayN.exe; v2rayN 7 keeps it in %LOCALAPPDATA%\\v2rayN
+    when it can't write there (installed with winget or into Program Files)."""
+    own = Path(root) / "guiConfigs"
+    if (own / "guiNDB.db").is_file():
+        return own
+    local = Path(os.environ.get("LOCALAPPDATA", "")) / "v2rayN" / "guiConfigs"
+    if os.environ.get("LOCALAPPDATA") and (local / "guiNDB.db").is_file():
+        return local
+    return own
+
+
+def _shortcut_targets():
+    """v2rayN.exe paths named in Start menu and desktop shortcuts and in the Windows autostart list."""
+    import re
+    import winreg
+    found = []
+    places = [Path(os.environ.get(name, "")) for name in ("APPDATA", "ProgramData", "USERPROFILE", "PUBLIC")
+              if os.environ.get(name)]
+    folders = []
+    for base in places:
+        folders += [base / "Microsoft/Windows/Start Menu/Programs", base / "Desktop",
+                    base / "OneDrive/Desktop", base / "OneDrive/Рабочий стол"]
+    pattern = re.compile(r"[A-Za-z]:\\[^\x00<>\"|?*]{1,240}?v2rayN\.exe", re.I)
+    for folder in folders:
+        try:
+            links = list(folder.glob("*.lnk")) + list(folder.glob("*/*.lnk"))
+        except OSError:
+            continue
+        for link in links[:400]:
+            if "v2ray" not in link.name.casefold():
+                continue
+            try:
+                raw = link.read_bytes()[:20000]
+            except OSError:
+                continue
+            for text in (raw.decode("utf-16-le", "ignore"), raw.decode("mbcs", "ignore")):
+                found += [Path(match).parent for match in pattern.findall(text)]
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                for index in range(winreg.QueryInfoKey(key)[1]):
+                    value = str(winreg.EnumValue(key, index)[1])
+                    found += [Path(match).parent for match in pattern.findall(value)]
+        except OSError:
+            continue
+    return found
+
+
+def _searched():
+    """Portable v2rayN unpacked into a usual folder: Downloads, Desktop, Documents, a drive root."""
+    home = Path(os.environ.get("USERPROFILE", ""))
+    places = []
+    if os.environ.get("USERPROFILE"):
+        places += [(home / name, 3) for name in ("Downloads", "Desktop", "Documents", "OneDrive/Desktop")] + [(home, 2)]
+    if os.environ.get("LOCALAPPDATA"):
+        places.append((Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Packages", 3))
+    for letter in "CDEFG":
+        drive = Path(f"{letter}:/")
+        if drive.exists():
+            places.append((drive, 2))
+    for root, depth in places:
+        for level in range(1, depth + 1):
+            try:
+                for exe in root.glob("/".join(["*"] * level) + "/" + V2RAY_NAME):
+                    yield exe.parent
+            except OSError:
+                break
+
+
+SEARCHED = [0.0]
+
+
 def candidates():
     try:
         yield Path(V2RAY_PATH.read_text(encoding="utf-8").strip())
@@ -39,10 +112,18 @@ def candidates():
         if drive.exists():
             for relative in COMMON_FOLDERS:
                 yield drive / relative
+    yield from _shortcut_targets()
 
 
-def find_v2ray():
-    for root in candidates():
+def find_v2ray(deep=False):
+    """deep: also look through Downloads, Desktop and drive roots (slow; at most every 10 minutes)."""
+    import time
+    found = candidates()
+    if deep and time.monotonic() - SEARCHED[0] > 600:
+        SEARCHED[0] = time.monotonic()
+        import itertools
+        found = itertools.chain(found, _searched())
+    for root in found:
         if valid_v2ray(root):
             remember(root)
             return root
@@ -61,8 +142,7 @@ def remember(root):
 
 def valid_v2ray(root):
     try:
-        return root.is_absolute() and all((root / name).is_file() for name in
-                                         (V2RAY_NAME, "guiConfigs/guiNDB.db"))
+        return root.is_absolute() and (root / V2RAY_NAME).is_file() and (configs(root) / "guiNDB.db").is_file()
     except OSError:
         return False
 
