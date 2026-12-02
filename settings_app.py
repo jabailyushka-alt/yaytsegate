@@ -11,6 +11,8 @@ import threading
 import time
 import webbrowser
 
+import shiboken6
+
 from PySide6.QtCore import QEasingCurve, QEvent, QFileInfo, QPoint, QLockFile, QPropertyAnimation, QSize, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
 
 import automatic
 import browser_cache
+import client_autostart
 import clients
 import global_mode
 from gate import Closed, ENV
@@ -53,6 +56,17 @@ def wrapped(text="", style="detail"):
     element = label(text, style)
     element.setWordWrap(True)
     return element
+
+
+PAGE = 50  # servers shown at once; the rest come with "Show more"
+
+
+def split_flag(name):
+    """'🇸🇪 Sweden' -> ('SE', 'Sweden'): Windows draws flag emoji as two loose letters."""
+    text = name.lstrip()
+    if len(text) >= 2 and all(0x1F1E6 <= ord(char) <= 0x1F1FF for char in text[:2]):
+        return "".join(chr(ord(char) - 0x1F1E6 + 65) for char in text[:2]), text[2:].lstrip()
+    return "", name
 
 
 class ServerName(QLabel):
@@ -296,6 +310,8 @@ class Snapshot(QThread):
             except (Closed, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
                 data["client_error"] = str(error)
         data["approved"], data["priority"] = automatic.preferences()
+        exe = getattr(getattr(client, "info", None), "exe", None)
+        data["client_start"] = bool(exe) and client_autostart.enabled(exe)
         data["neighbors"] = neighbors.scan()
         data["status"] = worker_status()
         try:
@@ -523,6 +539,8 @@ class Window(Frameless, QWidget):
         self.shown_ids = []
         self.server_widgets = {}
         self.held_order = None
+        self.server_limit = PAGE
+        self.more_button = None
         self.content = QWidget()
         root = QHBoxLayout(self.content)
         root.setContentsMargins(0, 0, 0, 0)
@@ -586,8 +604,6 @@ class Window(Frameless, QWidget):
         topbar.setFixedHeight(px(40))
         top = QHBoxLayout(topbar)
         top.setContentsMargins(px(18), 0, 0, 0)
-        self.top_title = label("", "topTitle")
-        top.addWidget(self.top_title)
         top.addStretch()
         self.window_controls = WindowControls(self, height=px(40))
         self.window_controls.sync()
@@ -713,7 +729,6 @@ class Window(Frameless, QWidget):
     def select_page(self, index):
         self.page_index = index
         self.nav[index].setChecked(True)
-        self.top_title.setText(self.nav[index].label)
         self.pages.show_page(index)
 
     def showEvent(self, event):
@@ -789,7 +804,9 @@ class Window(Frameless, QWidget):
         self.sort_box.activated.connect(self.choose_sort)
         row.addWidget(self.sort_box)
         self.search = SearchField(tr("Поиск", "Search"))
-        self.search.textChanged.connect(lambda: (setattr(self, "held_order", None), self.render_servers()))
+        self.search_wait = QTimer(self.search, singleShot=True, interval=140)
+        self.search_wait.timeout.connect(lambda: (self.reset_list(), self.render_servers()))
+        self.search.textChanged.connect(self.search_wait.start)
         row.addWidget(self.search)
         box.addLayout(row)
         self.category_bar = QWidget()
@@ -944,6 +961,12 @@ class Window(Frameless, QWidget):
         self.setup_button.clicked.connect(self.change_setup)
         self.autostart_row = set_row(tr("Работа в фоне", "Run in background"), "", self.setup_button)
         box.addWidget(self.autostart_row)
+        self.client_start = Switch()
+        self.client_start.clicked.connect(self.change_client_start)
+        self.client_start_row = set_row(tr("Запускать VPN вместе с Windows", "Start the VPN with Windows"), "",
+                                        self.client_start)
+        self.client_start_row.hide()
+        box.addWidget(self.client_start_row)
         box.addStretch()
 
     # ------------------------------------------------------------ snapshot    # ------------------------------------------------------------ snapshot
@@ -968,6 +991,7 @@ class Window(Frameless, QWidget):
                 self.refresh_rules()
             self.show_protection(data)
             self.show_neighbors(data)
+            self.show_client_start(data)
             self.show_router()
         finally:
             self.updating = False
@@ -1093,6 +1117,33 @@ class Window(Frameless, QWidget):
             self.setup_button.style().unpolish(self.setup_button)
             self.setup_button.style().polish(self.setup_button)
 
+    def show_client_start(self, data):
+        client = data.get("client")
+        exe = getattr(getattr(client, "info", None), "exe", None)
+        self.client_start_row.setVisible(bool(exe))
+        if not exe:
+            return
+        self.client_start_row.findChild(QLabel, "setLabel").setText(
+            tr(f"Запускать {client.name} вместе с Windows", f"Start {client.name} with Windows"))
+        on = bool(data.get("client_start"))
+        if self.client_start.isChecked() != on:
+            self.client_start.setChecked(on)
+        describe(self.client_start_row, tr(
+            f"VPN будет работать сразу после входа в Windows, Яйцегейт подхватит его сам.",
+            f"The VPN runs right after you sign in to Windows, and Yaytsegate picks it up by itself."))
+
+    def change_client_start(self, checked):
+        client = self.data.get("client")
+        exe = getattr(getattr(client, "info", None), "exe", None)
+        try:
+            client_autostart.set_enabled(exe, bool(checked))
+        except OSError as error:
+            self.client_start.setChecked(not checked)
+            alert(self, product.NAME, str(error))
+            return
+        self.data["client_start"] = bool(checked)
+        self.snapshot.refresh()
+
     def show_neighbors(self, data):
         found = data.get("neighbors", [])
         scan = neighbors.scanning()
@@ -1150,7 +1201,7 @@ class Window(Frameless, QWidget):
         if key:
             clients.save_preferences(client=key)
             self.shown = None
-            self.held_order = None
+            self.reset_list()
             self.snapshot.refresh()
 
     def choose_sort(self, _index):
@@ -1158,8 +1209,13 @@ class Window(Frameless, QWidget):
             clients.save_preferences(sort=self.sort_box.currentData())
         except OSError:
             pass
-        self.held_order = None
+        self.reset_list()
         self.render_servers()
+
+    def reset_list(self):
+        """A new sort, search or tab starts from the top with the first page."""
+        self.held_order = None
+        self.server_limit = PAGE
 
     def ordered(self, rows, approved, priority):
         held = getattr(self, "held_order", None)
@@ -1251,7 +1307,7 @@ class Window(Frameless, QWidget):
         client = self.data.get("client")
         return (tuple(catalog_rows), frozenset(self.data.get("approved", set())), self.data.get("priority"),
                 self.search.text().strip().casefold(), category, client and client.key, client and client.running,
-                self.sort_box.currentData(),
+                self.sort_box.currentData(), self.server_limit,
                 tuple(sorted(self.data.get("delays", {}).items())) if self.sort_box.currentData() == "delay" else ())
 
     def render_servers(self):
@@ -1282,10 +1338,24 @@ class Window(Frameless, QWidget):
                  (not query or query in f"{row.name} {row.address} {row.port} {row.group}".casefold())]
         self.shown_ids = [row.id for row in shown]
         self.render_job = getattr(self, "render_job", 0) + 1
+        self.more_button = None
+        self.server_all = shown
+        self.flag_column = any(split_flag(row.name)[0] for row in shown)
         if not shown:
             self.server_empty(client, query)
             return
-        self.server_batch(self.render_job, shown, 0, position)
+        self.server_batch(self.render_job, shown[:self.server_limit], 0, position)
+
+    def show_more(self):
+        """Add the next page under the rows already there."""
+        button, self.more_button = self.more_button, None
+        if button is not None:
+            self.rows.removeWidget(button)
+            button.deleteLater()
+        start = len(self.server_widgets)
+        self.server_limit = start + PAGE
+        self.shown = self.server_signature(self.render_categories(self.data.get("servers", [])))
+        self.server_batch(self.render_job, self.server_all[:self.server_limit], start, 0)
 
     def server_batch(self, job, shown, start, position):
         """Add the next rows; the first screenful at once, the rest a few at a time between other events."""
@@ -1298,8 +1368,8 @@ class Window(Frameless, QWidget):
         approved = self.data.get("approved", set())
         priority = self.data.get("priority")
         # the first batch reaches the saved scroll position, so the list does not jump
-        first = 30 + position // max(1, px(46))
-        end = min(len(shown), start + (first if start == 0 else 40))
+        first = 25 + position // max(1, px(46))
+        end = min(len(shown), start + (first if start == 0 else 25))
         if start:
             self.rows.takeAt(self.rows.count() - 1)  # the stretch at the bottom
         for row in shown[start:end]:
@@ -1316,7 +1386,12 @@ class Window(Frameless, QWidget):
             check.toggled.connect(lambda state, item=row: self.update_profile(item, state))
             line.addWidget(check)
             address = f"{row.address}:{row.port}" if row.port else row.address
-            line.addWidget(ServerName(row.name, f"{row.name}\n{address}".strip()), 1)
+            code, name = split_flag(row.name)
+            if self.flag_column:
+                flag = QLabel(code, objectName="flag")
+                flag.setFixedWidth(px(22))
+                line.addWidget(flag)
+            line.addWidget(ServerName(name, f"{row.name}\n{address}".strip()), 1)
             endpoint = label(row.transport, "tag")
             endpoint.setToolTip(f"{row.address}:{row.port}" if row.port else row.address)
             column = QWidget()
@@ -1346,6 +1421,13 @@ class Window(Frameless, QWidget):
             line.addWidget(star)
             self.server_widgets[row.id] = (row, check, star)
             self.rows.addWidget(frame)
+        rest = len(self.server_all) - len(self.server_widgets)
+        if end == len(shown) and rest > 0:
+            self.more_button = QPushButton(tr(f"Показать ещё {min(rest, PAGE)} из {rest}",
+                                              f"Show {min(rest, PAGE)} more of {rest}"), objectName="more")
+            self.more_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.more_button.clicked.connect(self.show_more)
+            self.rows.addWidget(self.more_button)
         self.rows.addStretch()
         self.adapt()
         self.show_server_meta(self.data)
@@ -1412,7 +1494,7 @@ class Window(Frameless, QWidget):
         except OSError:
             pass
         self.category_state = None
-        self.held_order = None
+        self.reset_list()
         self.render_servers()
 
     # ------------------------------------------------------------ rules
@@ -2298,6 +2380,7 @@ class Window(Frameless, QWidget):
         before = self.grab()
         self.setUpdatesEnabled(False)
         try:
+            self.drop_content()
             self.build()
         finally:
             self.setUpdatesEnabled(True)
@@ -2313,10 +2396,23 @@ class Window(Frameless, QWidget):
             return
         origin = self.theme_button.mapTo(self, self.theme_button.rect().center())
         before = self.grab()
-        apply_theme(QApplication.instance())
-        self.build()
-        dark_frame(self)
+        self.setUpdatesEnabled(False)
+        try:
+            self.drop_content()
+            apply_theme(QApplication.instance())
+            self.build()
+            dark_frame(self)
+        finally:
+            self.setUpdatesEnabled(True)
         ThemeReveal(self, before, origin).start()
+
+    def drop_content(self):
+        """Delete the current interface right away: a new style sheet would otherwise restyle it for nothing."""
+        old, self.content = self.content, None
+        if old is not None:
+            old.hide()
+            self.layout().removeWidget(old)
+            shiboken6.delete(old)
 
     def offer_firewall(self):
         """Suggest the firewall helper once setup is done, instead of hiding it in Protection."""
@@ -2648,6 +2744,19 @@ class RelayWorker(QThread):
         global_mode.run()
 
 
+def trim_memory():
+    """Hand idle memory back to Windows: the background task should stay small in Task Manager."""
+    import gc
+    gc.collect()
+    try:
+        kernel = ctypes.windll.kernel32
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.K32EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+        kernel.K32EmptyWorkingSet(kernel.GetCurrentProcess())
+    except (AttributeError, OSError):
+        pass
+
+
 def run_background():
     app = create_application()
     app.setQuitOnLastWindowClosed(False)
@@ -2657,6 +2766,10 @@ def run_background():
     worker.start()
     threading.Thread(target=updates.watch, args=(Path(sys.executable).resolve(), worker.update_available.emit),
                      daemon=True).start()
+    trimmer = QTimer(app, interval=30_000)
+    trimmer.timeout.connect(lambda: None if menu.isVisible() else trim_memory())
+    trimmer.start()
+    QTimer.singleShot(10_000, trim_memory)
     return app.exec()
 
 
