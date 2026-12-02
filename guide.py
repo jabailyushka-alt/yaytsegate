@@ -155,7 +155,18 @@ class Guide(Dialog):
         inner.setContentsMargins(0, 0, px(6), 0)
         inner.setSpacing(0)
         self.choices = {}
+        settings = privacy_guard.settings()
         for key, title, text, value in (
+                ("light", tr("Экономный режим", "Economy mode"), tr(
+                    "Меньше места и памяти: без большого списка трекеров (остаётся короткий встроенный), "
+                    "фоновая часть отдаёт память Windows. Защита от утечек та же.",
+                    "Less disk and memory: no big tracker list (a short built-in one stays), the background part "
+                    "hands memory back to Windows. Leak protection is the same."), settings["light"]),
+                ("local_ai", tr("Локальная нейросеть", "Local AI"), tr(
+                    "Меняет стиль письма прямо на компьютере. Занимает около 3 ГБ на диске и 3 ГБ памяти, "
+                    "пока работает. Можно поставить и позже.",
+                    "Changes your writing style right on the computer. Takes about 3 GB of disk and 3 GB of "
+                    "memory while working. You can add it later."), settings["local_ai"]),
                 ("strict", tr("Строгий режим", "Strict mode"), tr(
                     "Сайты из правил открываются только через VPN. Отвалился VPN — они просто не грузятся, "
                     "а не открываются с настоящего адреса.",
@@ -226,6 +237,12 @@ class Guide(Dialog):
         if on["windows"] != current["windows_privacy"]:
             window.windows_toggle.setChecked(on["windows"])
             window.toggle_windows_privacy(on["windows"])
+        if on["light"] != current["light"] or on["local_ai"] != current["local_ai"]:
+            window.store_privacy(light=on["light"], local_ai=on["local_ai"])
+        self.want_ai = on["local_ai"] and not privacy_tools.models_ready()
+        if on["light"]:
+            import filter_lists
+            filter_lists.drop()
         window.tracker_toggle.setChecked(on["trackers"])
         window.links_toggle.setChecked(on["links"])
         window.store_privacy(block_trackers=on["trackers"], clean_links=on["links"])
@@ -250,6 +267,8 @@ def run(window):
     def setup():
         if not integration.state() and not getattr(window, "setting_up", False):
             window.first_run(strict_default=getattr(window, "guide_strict", True))
+        if getattr(guide, "want_ai", False):
+            QTimer.singleShot(600, lambda: text_tool(window))
     if guide.tour_after:
         Tour(window, finished=setup).start()
     else:

@@ -207,6 +207,21 @@ class Policy:
                 return rule
         return None
 
+    def risky(self, rule, host, name):
+        """A rule site in a browser waits while a leak risk is unanswered; the window asks the user."""
+        import browser_roles
+        import risk_check
+        if rule.kind != "site" or name not in browser_roles.BROWSER_EXES:
+            return None
+        if not self.cached("warn", 5.0, warn_enabled):
+            return None
+        risk = risk_check.blocking(rule)
+        if not risk:
+            return None
+        risk_check.warn(host, rule, risk)
+        return Decision("block", tr("Сайт подождёт: Яйцегейт заметил риск утечки и спрашивает, что делать.",
+                                    "The site waits: Yaytsegate noticed a leak risk and asks what to do."), rule)
+
     def not_private(self, rule, host, exe):
         """A private-only site asked for by an ordinary browser: refused, with a notice offering the private one."""
         import browser_roles
@@ -256,6 +271,9 @@ class Policy:
         if not upstream:
             return Decision("block", tr(f"«{rule.name}» открывается только через VPN, а он сейчас выключен.",
                                         f"“{rule.name}” works only through the VPN, which is off."), rule)
+        refusal = self.risky(rule, host, name)
+        if refusal:
+            return refusal
         if self.satisfied(rule):
             return Decision("vpn", rule=rule)
         with self.lock:
@@ -303,6 +321,11 @@ def take_notices():
         items = list(NOTICES)
         NOTICES.clear()
     return items
+
+
+def warn_enabled():
+    import privacy_guard
+    return privacy_guard.settings()["warn_risks"]
 
 
 def trackers_blocked():

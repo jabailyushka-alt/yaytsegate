@@ -91,7 +91,12 @@ def refresh(force=False):
             return counts()
         FOLDER.mkdir(parents=True, exist_ok=True)
         errors = []
+        import privacy_guard
+        light = privacy_guard.settings()["light"]
         for kind, parse, target in (("trackers", parse_trackers, TRACKERS), ("links", parse_links, LINKS)):
+            if light and kind == "trackers":
+                drop()
+                continue
             try:
                 body = parse(fetch(SOURCES[kind], LIMITS[kind]))
                 temporary = target.with_suffix(".tmp")
@@ -104,6 +109,15 @@ def refresh(force=False):
         if errors and len(errors) == 2:
             raise OSError("; ".join(errors))
         return counts()
+
+
+def drop():
+    """Economy mode: the big tracker list leaves the disk and memory (the built-in short list stays)."""
+    try:
+        TRACKERS.unlink()
+    except OSError:
+        pass
+    _CACHE.pop("trackers", None)
 
 
 def counts():
@@ -129,6 +143,7 @@ def _tracker_blob():
     try:
         stamp = TRACKERS.stat().st_mtime_ns
     except OSError:
+        _CACHE.pop("trackers", None)
         return None
     cached = _CACHE.get("trackers")
     if cached and cached[0] == stamp:

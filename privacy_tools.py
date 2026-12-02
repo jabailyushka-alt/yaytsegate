@@ -79,6 +79,14 @@ def models():
     return sorted(item.get("name", "") for item in data.get("models", []) if item.get("name"))
 
 
+def models_ready():
+    """True when Ollama answers and has at least one model (never raises)."""
+    try:
+        return bool(models())
+    except Exception:
+        return False
+
+
 def pull(model, progress=None):
     """Download a model into Ollama; progress(fraction or None, status) is called as it goes."""
     with _call("/api/pull", {"model": model, "stream": True}, timeout=60) as response:

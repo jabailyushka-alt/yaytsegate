@@ -75,8 +75,7 @@ FIREFOX_LEVELS |= {
         "browser.urlbar.speculativeConnect.enabled": False, "browser.places.speculativeConnect.enabled": False,
         "network.IDN_show_punycode": True},
     # Firefox refuses privacy.resistFingerprinting through policy; FPP (Fx141+) and strict blocking are allowed.
-    "private.fingerprint": {"privacy.fingerprintingProtection": True,
-                            "browser.contentblocking.category": "strict"},
+    "private.fingerprint": {"privacy.fingerprintingProtection": True},
 }
 # Brave's own policies (brave-core policy_definitions), added to the Chromium values for Brave only.
 BRAVE_LEVELS = {
@@ -102,10 +101,12 @@ FIREFOX_VALUES = {
     "private.less_tracking": {"DisableTelemetry": (DWORD, 1), "DisableFirefoxStudies": (DWORD, 1)},
     "private.fingerprint": {},
     "guard": {},
-    "strict": {"DisableTelemetry": (DWORD, 1), "DisableFirefoxStudies": (DWORD, 1),
-               "EnableTrackingProtection": (TEXT, '{"Value": true, "Cryptomining": true, "Fingerprinting": true, '
-                                                  '"EmailTracking": true}')},
+    "strict": {"DisableTelemetry": (DWORD, 1), "DisableFirefoxStudies": (DWORD, 1)},
 }
+# Values earlier versions wrote that must go: Tor Browser and Mullvad Browser read the same Firefox policy key
+# (their application name is "Firefox") and any difference there makes their users stand out.
+OLD_FIREFOX_VALUES = {"EnableTrackingProtection": '{"Value": true, "Cryptomining": true, "Fingerprinting": true, '
+                                                  '"EmailTracking": true}'}
 # Windows' own per-user settings that identify the person behind the VPN.
 WINDOWS = (
     (r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", DWORD, 0),
@@ -147,7 +148,8 @@ SHARE_TAGS = {"youtube.com": {"si", "pp", "feature"}, "youtu.be": {"si", "featur
 
 DEFAULTS = {"browser_guard": False, "browser_strict": False, "windows_privacy": False,
             "block_trackers": False, "clean_links": True, "private_browser": "", "daily_browser": "", "stealth_browser": "",
-            "private_options": {}, "guide_done": False}
+            "private_options": {}, "guide_done": False, "light": False, "local_ai": False,
+            "warn_risks": True}
 
 
 def settings():
@@ -391,10 +393,8 @@ def set_roles(root=POLICIES, **changes):
 
 # ------------------------------------------------------------------ the everyday browser's ad blocker
 
+# Not for Firefox: Tor Browser and Mullvad Browser read Firefox's policies and must stay without add-ons.
 UBLOCK = {
-    "Firefox": ("uBlock0@raymondhill.net",
-                {"installation_mode": "normal_installed", "private_browsing": True,
-                 "install_url": "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"}),
     # uBlock Origin Lite from the Chrome Web Store (other stores are refused on PCs outside a domain).
     "Google Chrome": ("ddkjiahejlhfcafbddmgiahcphecmpfh",
                       {"installation_mode": "normal_installed",
@@ -414,6 +414,19 @@ def _extension_settings(path):
 
 def _policy_path(name, root):
     return root + "\\" + (FIREFOX if name == "Firefox" else CHROMIUM.get(name, ""))
+
+
+def forget_old(root=POLICIES):
+    """Remove values earlier versions wrote that are no longer used."""
+    path = root + "\\" + FIREFOX
+    try:
+        with _key(path, write=True) as key:
+            for value, data in OLD_FIREFOX_VALUES.items():
+                if _read(path, value) == data:
+                    reg.DeleteValue(key, value)
+    except OSError:
+        return
+    _drop_if_empty(path)
 
 
 def set_blocker(name, on, root=POLICIES):

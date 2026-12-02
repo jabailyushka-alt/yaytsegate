@@ -2662,14 +2662,32 @@ class Window(Frameless, QWidget):
                     tr(f"Есть что улучшить: {bad}", f"Things to improve: {bad}"))
         strict_off = not (self.data.get("strict") or {}).get("enabled")
         fixable = [fix for fix in ("guard", "windows") if fix in fixes]
+        fixable += [fix for fix in fixes if fix.startswith("zone:")]
         if "strict" in fixes and strict_off:
             fixable.append("strict")
+        import clock
         actions = [("fix", tr("Исправить", "Fix"))] if fixable else []
+        if clock.changed():
+            actions.insert(0, ("zone_back", tr("Вернуть мой часовой пояс", "Restore my time zone")))
         actions.append(("close", tr("Готово", "Done")))
         choice = show_dialog(self, tr("Проверка утечек", "Leak check"), headline, "", extra=holder,
                              actions=tuple(actions), default="fix" if fixable else "close")
+        if choice == "zone_back":
+            try:
+                clock.restore()
+            except (OSError, subprocess.SubprocessError) as error:
+                alert(self, tr("Часовой пояс", "Time zone"), str(error))
+            return
         if choice != "fix":
             return
+        for fix in fixable:
+            if fix.startswith("zone:"):
+                try:
+                    zone = clock.match(fix[5:])
+                    self.footer.setText(tr(f"Часовой пояс: {zone}. Вернуть свой можно в проверке утечек.",
+                                           f"Time zone: {zone}. Restore yours from the leak check."))
+                except (OSError, subprocess.SubprocessError) as error:
+                    alert(self, tr("Часовой пояс", "Time zone"), str(error))
         if "guard" in fixable:
             self.guard_toggle.setChecked(True)
             self.toggle_guard(True)
@@ -3077,6 +3095,56 @@ def run_background():
             except OSError as error:
                 diagnostics.log_error("private open", error)
     tray.messageClicked.connect(open_privately)
+    import risk_check
+    asking = [False]
+
+    def check_risks():
+        if not strict_gate.enabled() or not privacy_guard.settings()["warn_risks"] or not risk_check.due():
+            return
+        import updates
+        risk_check.STATE["checked"] = time.monotonic()   # one check at a time
+        threading.Thread(target=lambda: risk_check.refresh(updates.vpn_port()), daemon=True).start()
+
+    def ask_risks():
+        if asking[0]:
+            return
+        items = risk_check.take()
+        if not items:
+            return
+        item = items[-1]
+        asking[0] = True
+        try:
+            zone = risk_check.zone_name()
+            actions = (("cancel", tr("Не открывать", "Don't open")), ("open", tr("Открыть всё равно", "Open anyway")))
+            if zone:
+                actions += (("fix", tr("Подстроить часы и открыть", "Match the clock and open")),)
+            choice = show_dialog(None, tr("Риск утечки", "Leak risk"),
+                                 tr(f"«{item['name']}» ждёт твоего ответа", f"“{item['name']}” waits for your answer"),
+                                 item["risk"], actions=actions, default="fix" if zone else "cancel",
+                                 on_top=True)
+            if choice == "fix":
+                import clock
+                try:
+                    clock.match(zone)
+                    risk_check.solved()
+                except (OSError, subprocess.SubprocessError) as error:
+                    diagnostics.log_error("clock", error)
+                    return
+            elif choice == "open":
+                risk_check.accept(item["rule"], item["risk"])
+            else:
+                return
+            try:
+                import link_router
+                link_router.open_url(item["url"])
+            except Exception as error:
+                diagnostics.log_error("risk open", error)
+        finally:
+            asking[0] = False
+    risks = QTimer(app, interval=1500)
+    risks.timeout.connect(ask_risks)
+    risks.timeout.connect(check_risks)
+    risks.start()
     notices = QTimer(app, interval=1500)
     notices.timeout.connect(show_notices)
     notices.start()
@@ -3091,6 +3159,10 @@ def run_background():
                 except Exception as error:
                     diagnostics.log("lists", f"{type(error).__name__}: {error}")
             threading.Thread(target=work, daemon=True).start()
+    try:
+        privacy_guard.forget_old()
+    except Exception as error:
+        diagnostics.log_error("forget_old", error)
     lists = QTimer(app, interval=6 * 3600 * 1000)
     lists.timeout.connect(refresh_lists)
     lists.start()

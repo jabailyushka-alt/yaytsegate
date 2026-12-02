@@ -44,10 +44,12 @@ def describe(row, text):
 
 
 def show_dialog(parent, title, headline, details="", *, actions=None, default="close", danger=False,
-                hold=0, extra=None):
+                hold=0, extra=None, on_top=False):
     """A small friendly dialog. `hold` keeps the confirming button locked for a few seconds."""
     actions = actions or (("close", tr("Закрыть", "Close")),)
     dialog = Dialog(parent)
+    if on_top:
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
     dialog.setWindowTitle(title)
     dialog.setMinimumWidth(420)
     dialog.resize(490, 0)

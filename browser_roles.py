@@ -165,8 +165,8 @@ def assign(tier, name, exe=None):
 
 
 def configure_daily(name):
-    """The everyday browser gets uBlock Origin (Firefox) or uBlock Origin Lite (Chrome) through its policy;
-    the browser that had it before gets it taken back. Brave blocks ads by itself."""
+    """The everyday Chrome gets uBlock Origin Lite through its policy; the browser that had it before gets it
+    taken back. Brave blocks ads by itself; Firefox is left alone, because Tor Browser reads its policies."""
     import diagnostics
     import privacy_guard
     target = policy_name(name)

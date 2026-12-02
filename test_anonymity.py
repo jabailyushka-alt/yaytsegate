@@ -119,17 +119,24 @@ class BlockerTest(unittest.TestCase):
         drop_test_keys()
 
     def test_blocker_merges_and_leaves_others(self):
+        path = ROOT + r"\Google\Chrome"
+        with reg.CreateKey(reg.HKEY_CURRENT_USER, path) as key:
+            reg.SetValueEx(key, "ExtensionSettings", 0, reg.REG_SZ, '{"other": {"installation_mode": "blocked"}}')
+        self.assertTrue(privacy_guard.set_blocker("Google Chrome", True, ROOT))
+        self.assertTrue(privacy_guard.blocker_status("Google Chrome", ROOT))
+        privacy_guard.set_blocker("Google Chrome", False, ROOT)
+        self.assertEqual(list(privacy_guard._extension_settings(path)), ["other"])
+        self.assertFalse(privacy_guard.set_blocker("Firefox", True, ROOT))   # Tor Browser reads Firefox's policies
+
+    def test_old_tracking_value_is_removed(self):
         path = ROOT + r"\Mozilla\Firefox"
         with reg.CreateKey(reg.HKEY_CURRENT_USER, path) as key:
-            reg.SetValueEx(key, "ExtensionSettings", 0, reg.REG_MULTI_SZ, ['{"other@x": {"installation_mode": "blocked"}}'])
-        self.assertTrue(privacy_guard.set_blocker("Firefox", True, ROOT))
-        self.assertTrue(privacy_guard.blocker_status("Firefox", ROOT))
-        privacy_guard.set_blocker("Firefox", False, ROOT)
-        data = privacy_guard._extension_settings(path)
-        self.assertEqual(list(data), ["other@x"])
-        self.assertTrue(privacy_guard.set_blocker("Google Chrome", True, ROOT))
-        privacy_guard.set_blocker("Google Chrome", False, ROOT)
-        self.assertIsNone(privacy_guard._read(ROOT + r"\Google\Chrome", "ExtensionSettings"))
+            for name, data in privacy_guard.OLD_FIREFOX_VALUES.items():
+                reg.SetValueEx(key, name, 0, reg.REG_SZ, data)
+            reg.SetValueEx(key, "Mine", 0, reg.REG_SZ, "x")
+        privacy_guard.forget_old(ROOT)
+        self.assertIsNone(privacy_guard._read(path, "EnableTrackingProtection"))
+        self.assertEqual(privacy_guard._read(path, "Mine"), "x")
 
 
 class PrivateOnlySiteTest(unittest.TestCase):
@@ -147,6 +154,25 @@ class PrivateOnlySiteTest(unittest.TestCase):
             noticed.assert_called_once()
             self.assertNotEqual(policy.decide("forum.example", private).reason[:5], refused.reason[:5])
             self.assertIsNone(policy.not_private(rule, "forum.example", r"C:\Telegram\Telegram.exe"))
+
+    def test_leak_risk_holds_rule_site_until_answered(self):
+        import risk_check
+        rule = routing_rules.make_rule("site", "Bank", "bank.example")
+        policy = strict_gate.Policy(client=lambda: None, rules=lambda: [rule], bypass=lambda: set(),
+                                    prepare=lambda profile: None, approvals=lambda: set(),
+                                    port_alive=lambda port: True)
+        risk_check.STATE["zone"] = {"hours": 3, "iana": "Europe/Berlin", "country": "Germany"}
+        try:
+            with mock.patch.object(strict_gate, "upstream_hint", lambda: 1080),                     mock.patch.object(strict_gate, "warn_enabled", lambda: True):
+                held = policy.decide("bank.example", r"C:\Chrome\chrome.exe")
+                self.assertEqual(held.action, "block")
+                self.assertEqual(risk_check.take()[0]["name"], "Bank")
+                self.assertNotEqual(policy.decide("bank.example", r"C:\Telegram\Telegram.exe").reason, held.reason)
+                risk_check.accept(rule.id, risk_check.current())
+                self.assertNotEqual(policy.decide("bank.example", r"C:\Chrome\chrome.exe").reason, held.reason)
+        finally:
+            risk_check.STATE["zone"] = None
+            risk_check.ACKED.clear()
 
     def test_flag_only_for_sites(self):
         app = routing_rules.make_rule("app", "N", r"C:\Windows\notepad.exe", private_only=True, must_exist=False)
@@ -186,6 +212,11 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(found, {"email": 1, "phone": 1, "card": 1})
         same, none = privacy_tools.scrub("заказ 1234 5678 9012 3456")   # not a valid card number
         self.assertEqual(none, {})
+
+    def test_zone_mapping(self):
+        import clock
+        self.assertEqual(clock.windows_zone("Europe/Berlin"), "W. Europe Standard Time")
+        self.assertIsNone(clock.windows_zone(""))
 
     def test_ip_kind(self):
         self.assertEqual(protection_status.ip_kind("203.0.113.5"), "fixed")
