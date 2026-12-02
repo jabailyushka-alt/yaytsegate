@@ -1,4 +1,5 @@
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -42,7 +43,7 @@ class TestRules(unittest.TestCase):
 
 
 class TestUpdates(unittest.TestCase):
-    def test_only_the_manual_release_tag_is_accepted(self):
+    def test_only_the_current_brand_release_tag_is_accepted(self):
         key = Ed25519PrivateKey.generate()
         tag = updates.TAG_PREFIX + product.VERSION
         data = json.dumps({"version": product.VERSION, "size": 1, "file": product.INSTALLER,
@@ -55,3 +56,17 @@ class TestUpdates(unittest.TestCase):
             other = json.dumps({**json.loads(data), "file": "OtherSetup.exe"}).encode()
             with self.assertRaises(ValueError):
                 updates.verify_manifest(other, key.sign(other), tag)
+
+    def test_latest_release_accepts_only_the_current_brand(self):
+        class ReleasePage(BytesIO):
+            def __init__(self, tag):
+                super().__init__()
+                self.tag = tag
+
+            def geturl(self):
+                return f"https://github.com/{product.REPOSITORY}/releases/tag/{self.tag}"
+
+        with patch.object(updates, "open_asset", side_effect=[ReleasePage("v9.0.0"),
+                                                             ReleasePage("yaytsegate-v9.0.0")]):
+            self.assertIsNone(updates.latest_tag())
+            self.assertEqual(updates.latest_tag(), "yaytsegate-v9.0.0")

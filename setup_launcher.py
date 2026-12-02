@@ -201,15 +201,24 @@ def show_error(error):
 def main():
     payload = Path(__file__).with_name("payload.zip")
     test = len(sys.argv) == 3 and sys.argv[1] == "--verify"
-    if len(sys.argv) != 1 and not test:
+    restart = len(sys.argv) == 3 and sys.argv[1] == "--restart-update"
+    if len(sys.argv) != 1 and not (test or restart):
         return 1
     try:
+        if restart:
+            if not getattr(sys, "frozen", False) or not re.fullmatch(r"[a-f0-9]{64}", sys.argv[2]):
+                return 1
+            with open(sys.executable, "rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != sys.argv[2]:
+                    return 1
         local_data = product.data_dir().parent
         previous = None if test else active_executable(local_data)
+        if restart and (previous is None or not previous.is_file()):
+            return 1
         root = previous.parent.parent if previous else local_data / "Programs" / product.NAME
         if test:
             root = Path(sys.argv[2])
-        else:
+        elif not restart:
             root = choose_folder(root)
             if root is None:
                 return 0
@@ -224,6 +233,15 @@ def main():
             result = subprocess.run([str(exe), "--verify", str(image)], cwd=folder, timeout=35)
             return 0 if result.returncode == 0 and image.is_file() else 1
         close_previous_window(previous or exe)
+        if restart:
+            result = subprocess.run([str(exe), "--apply-update"], cwd=folder, timeout=240)
+            if result.returncode:
+                subprocess.Popen([str(previous)], cwd=previous.parent)
+                show_error(tr("Прежняя версия запущена снова.", "The previous version reopened."))
+                return result.returncode
+            refresh_shortcuts(exe)
+            subprocess.Popen([str(exe)], cwd=folder)
+            return 0
         changed = previous is not None and previous != exe
         if changed and subprocess.run([str(exe), "--apply-install-location"], cwd=folder, timeout=240).returncode:
             raise OSError(tr("Не удалось переключить фоновую задачу на новую папку. Прежняя установка сохранена.",

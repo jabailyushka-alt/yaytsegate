@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 
@@ -975,7 +976,7 @@ def listen_for_settings(app, current_window):
     return server
 
 
-def system_tray(app):
+def system_tray(app, worker):
     tray = QSystemTrayIcon(app.windowIcon(), app)
     tray.setToolTip(product.NAME)
     menu = Menu()
@@ -993,10 +994,44 @@ def system_tray(app):
 
     settings = menu.addAction(icon("app"), "", open_settings)
     rules = menu.addMenu(icon("rules"), "")
+    update = None
+
+    def restart_for_update():
+        pending = update
+        if pending is None or not confirm(None, product.NAME,
+                tr(f"Перезапустить Gate и установить {pending.tag.removeprefix(updates.TAG_PREFIX)}?",
+                   f"Restart Gate and install {pending.tag.removeprefix(updates.TAG_PREFIX)}?"),
+                action=tr("Перезапустить и обновить", "Restart and update")):
+            return
+        try:
+            updates.schedule(pending)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            alert(None, product.NAME, str(error))
+
+    update_action = menu.addAction("", restart_for_update)
+    update_action.setVisible(False)
+
+    def available(pending):
+        nonlocal update
+        update = pending
+        update_action.setVisible(pending is not None)
+        if pending:
+            translate_menu()
+            tray.showMessage(product.NAME,
+                             tr(f"Доступна версия {pending.tag.removeprefix(updates.TAG_PREFIX)}. Нажми, чтобы перезапустить и обновить Gate.",
+                                f"Version {pending.tag.removeprefix(updates.TAG_PREFIX)} is ready. Click to restart and update Gate."))
+
     def translate_menu():
         settings.setText(tr("Открыть настройки", "Open settings"))
         rules.setTitle(tr("Правила", "Rules"))
+        if update:
+            update_action.setText(tr(f"Перезапустить и обновить до {update.tag.removeprefix(updates.TAG_PREFIX)}",
+                                     f"Restart and update to {update.tag.removeprefix(updates.TAG_PREFIX)}"))
+
     menu.aboutToShow.connect(translate_menu)
+    tray.messageClicked.connect(restart_for_update)
+    worker.update_available.connect(available, Qt.ConnectionType.QueuedConnection)
+
 
     def populate_rules():
         rules.clear()
@@ -1038,6 +1073,8 @@ def create_application():
 
 
 class RelayWorker(QThread):
+    update_available = Signal(object)
+
     def run(self):
         global_mode.run()
 
@@ -1046,13 +1083,15 @@ def run_background():
     app = create_application()
     app.setQuitOnLastWindowClosed(False)
     worker = RelayWorker()
-    tray, menu = system_tray(app)
+    tray, menu = system_tray(app, worker)
     worker.finished.connect(lambda: app.exit(1), Qt.ConnectionType.QueuedConnection)
     worker.start()
+    threading.Thread(target=updates.watch, args=(Path(sys.executable).resolve(), worker.update_available.emit),
+                     daemon=True).start()
     return app.exec()
 
 
-def apply_install_location():
+def apply_install_location(*, allow_same=False):
     lock = QLockFile(str(ENV / "settings.lock"))
     lock.setStaleLockTime(0)
     if automatic.PURGING.exists() or not lock.tryLock(0):
@@ -1063,7 +1102,7 @@ def apply_install_location():
             return 2
         installed = updates.version(record.get("version", "0.0.0"))
         incoming = updates.version(product.VERSION)
-        if installed > incoming:
+        if installed > incoming or (installed == incoming and not allow_same):
             return 2
         integration.prepare_global(ROOT, Path(sys.executable).resolve())
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -1078,8 +1117,10 @@ def main():
     app = create_application()
     args = sys.argv[1:]
     ENV.mkdir(parents=True, exist_ok=True)
-    if args == ["--apply-install-location"]:
+    if args == ["--apply-update"]:
         return apply_install_location()
+    if args == ["--apply-install-location"]:
+        return apply_install_location(allow_same=True)
     if len(args) == 2 and args[0] == "--open-rule":
         return open_rule(args[1])
     verify = len(args) == 2 and args[0] == "--verify"
