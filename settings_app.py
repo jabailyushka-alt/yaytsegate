@@ -2429,15 +2429,36 @@ def system_tray(app, worker):
 
     off_action = menu.addAction(icon("power"), "", switch_off)
 
+    retry = QTimer(app, singleShot=True)
+
+    def install_quietly():
+        """Updates install by themselves while the window is closed and no cleanup is running."""
+        pending = update
+        if pending is None:
+            return
+        lock = QLockFile(str(ENV / "settings.lock"))
+        lock.setStaleLockTime(0)
+        if automatic.PURGING.exists() or not lock.tryLock(0):
+            retry.start(5 * 60 * 1000)  # the settings window is open: try again later
+            return
+        lock.unlock()
+        try:
+            updates.schedule(pending)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            retry.start(30 * 60 * 1000)
+            return
+        tray.showMessage(product.NAME, tr(f"Обновляюсь до версии {pending.tag.removeprefix(updates.TAG_PREFIX)}…",
+                                          f"Updating to {pending.tag.removeprefix(updates.TAG_PREFIX)}…"))
+
+    retry.timeout.connect(install_quietly)
+
     def available(pending):
         nonlocal update
         update = pending
         update_action.setVisible(pending is not None)
         if pending:
             translate_menu()
-            tray.showMessage(product.NAME,
-                             tr(f"Доступна версия {pending.tag.removeprefix(updates.TAG_PREFIX)}. Нажми, чтобы обновить {product.NAME}.",
-                                f"Version {pending.tag.removeprefix(updates.TAG_PREFIX)} is ready. Click to update {product.NAME}."))
+            QTimer.singleShot(3000, install_quietly)
 
     def translate_menu():
         settings.setText(tr("Открыть настройки", "Open settings"))
