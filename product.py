@@ -1,7 +1,16 @@
-"""Release identity shared by the application and the setup program."""
-NAME = "Штефанов Gate"
-LEGACY_NAME = "Claude Gate"
-VERSION = "1.2.1"
+"""Identity shared by the application, installer and release signer."""
+import os
+from pathlib import Path
+
+NAME = "Яйцегейт"
+APP_ID = "Yaytsegate"
+EXECUTABLE = APP_ID + ".exe"
+STATE_FILE = "installation.json"
+VERSION = "1.0.0"
 REPOSITORY = "brlk33/shtefanov-gate"
-INSTALLER = "ShtefanovGateSetup.exe"
+INSTALLER = "YaytsegateSetup.exe"
 UPDATE_PUBLIC_KEY = "2dab97aeb59203d31c924a31bf800433573c3557e6231fe0c9780a0934705214"
+
+
+def data_dir():
+    return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / APP_ID

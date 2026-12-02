@@ -13,7 +13,7 @@ from privacy_cleanup import Profile
 
 
 class CacheTests(unittest.TestCase):
-    def test_gecko_preserves_claude_partitions_invalid_entries_and_profile_data(self):
+    def test_gecko_preserves_configured_partitions_invalid_entries_and_profile_data(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             gecko = Profile("Firefox", root / "firefox.exe", root)
@@ -28,14 +28,14 @@ class CacheTests(unittest.TestCase):
                 file.write_bytes(content + b"\x00" * 8 + header + key + b"\x00" + struct.pack(">I", len(content)))
                 return file
 
-            files = [entry(":https://claude.ai/test"), entry(":https://assets.anthropic.com/test"),
-                     entry("O^partitionKey=%28https%2Cclaude.ai%29,:https://cdn.example/test"),
+            files = [entry(":https://keep.test/test"), entry(":https://assets.keep.test/test"),
+                     entry("O^partitionKey=%28https%2Ckeep.test%29,:https://cdn.example/test"),
                      entry(":https://example.com/future", version=99)]
-            unrelated = entry(":https://claude.ai.example/test")
+            unrelated = entry(":https://keep.test.example/test")
             cookies = root / "cookies.sqlite"
             cookies.write_bytes(b"cookies")
             with patch.object(browser_cache, "gecko_entries", return_value=[entries]):
-                self.assertEqual(browser_cache.clean_gecko(gecko), (1, 1))
+                self.assertEqual(browser_cache.clean_gecko(gecko, ("keep.test",)), (1, 1))
             self.assertTrue(all(path.is_file() for path in files))
             self.assertFalse(unrelated.exists())
             self.assertEqual(cookies.read_bytes(), b"cookies")
@@ -49,19 +49,20 @@ class CacheTests(unittest.TestCase):
                 browser_cache.clean(browser, Path("brave.exe"), lambda *_: None)
             chromium.assert_not_called()
 
-    def test_claude_chromium_partition_protects_external_resource(self):
+    def test_configured_chromium_partition_protects_external_resource(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             profile = Profile("Brave", root / "brave.exe", root, root.parent)
             entries = root / "Cache" / "Cache_Data"
             entries.mkdir(parents=True)
             (entries / "data_1").write_bytes(b"\0" * (256 * 1024 - 15) +
-                    b"1/0/_dk_https://claude.ai https://claude.ai https://cdn.example:8080/a\0" +
+                    b"1/0/_dk_https://keep.test https://keep.test https://cdn.example:8080/a\0" +
                     b"1/0/_dk_https://example.org https://example.org https://ads.example/a\0" +
-                    b"1/0/https://sub.anthropic.com/b\0")
-            origins = browser_cache.protected_origins(profile)
+                    b"1/0/https://sub.keep.test/b\0")
+            self.assertEqual(browser_cache.protected_origins(profile, ()), set())
+            origins = browser_cache.protected_origins(profile, ("keep.test",))
             self.assertIn("https://cdn.example:8080", origins)
-            self.assertIn("https://sub.anthropic.com", origins)
+            self.assertIn("https://sub.keep.test", origins)
             self.assertNotIn("https://ads.example", origins)
 
 

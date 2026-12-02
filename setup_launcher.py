@@ -18,12 +18,12 @@ import windows_shortcuts
 
 
 def active_executable(local_data):
-    state = local_data / "ClaudeNodeGate" / "installed-protection.json"
+    state = local_data / product.APP_ID / product.STATE_FILE
     try:
         record = json.loads(state.read_text(encoding="utf-8"))
         executable = Path(record["exe"])
         if (record.get("ready") and executable.is_absolute() and len(executable.drive) == 2
-                and executable.name.casefold() == "claudegate.exe"
+                and executable.name.casefold() == product.EXECUTABLE.casefold()
                 and re.fullmatch(r"app-[a-f0-9]{16}", executable.parent.name)):
             return executable
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -37,8 +37,8 @@ def installation_folder(value):
         path = path.resolve()
         if len(path.drive) == 2 and path != Path(path.anchor):
             return path
-    raise ValueError(tr("Укажи подпапку на локальном диске, например D:\\Program Files\\Claude Gate.",
-                        "Choose a folder on a local drive, for example D:\\Program Files\\Claude Gate."))
+    raise ValueError(tr("Укажи подпапку на локальном диске, например D:\\Program Files\\Яйцегейт.",
+                        "Choose a folder on a local drive, for example D:\\Program Files\\Яйцегейт."))
 
 
 def choose_folder(default):
@@ -99,7 +99,7 @@ def install(zip_path, install_root):
     with zip_path.open("rb") as source:
         version = hashlib.file_digest(source, "sha256").hexdigest()[:16]
     target = install_root / ("app-" + version)
-    if (target / "ClaudeGate.exe").is_file() and (target / "_internal").is_dir():
+    if (target / product.EXECUTABLE).is_file() and (target / "_internal").is_dir():
         return target
     with staging_folder(install_root) as root:
         payload = root / "payload"
@@ -128,12 +128,12 @@ def install(zip_path, install_root):
                 else:
                     with archive.open(item) as source, destination.open("wb") as output:
                         shutil.copyfileobj(source, output)
-        if not (payload / "ClaudeGate.exe").is_file() or not (payload / "_internal").is_dir():
+        if not (payload / product.EXECUTABLE).is_file() or not (payload / "_internal").is_dir():
             raise ValueError("Install archive is incomplete.")
         try:
             payload.rename(target)
         except FileExistsError:
-            if not (target / "ClaudeGate.exe").is_file() or not (target / "_internal").is_dir():
+            if not (target / product.EXECUTABLE).is_file() or not (target / "_internal").is_dir():
                 raise
     return target
 
@@ -143,9 +143,9 @@ def close_previous_window(executable):
     code = (
         "$ErrorActionPreference='Stop'; "
         f"$base='{base}'+[IO.Path]::DirectorySeparatorChar; "
-        "foreach($old in (Get-Process -Name ClaudeGate -ErrorAction SilentlyContinue)){ "
+        f"foreach($old in (Get-Process -Name {product.APP_ID} -ErrorAction SilentlyContinue)){{ "
         "if($old.Path -and $old.Path.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) "
-        f"-and $old.MainWindowTitle -in @('{product.LEGACY_NAME}','{product.NAME}')){{ "
+        f"-and $old.MainWindowTitle -eq '{product.NAME}'){{ "
         "if(!$old.CloseMainWindow() -or !$old.WaitForExit(4500)){exit 2} } }; exit 0"
     )
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -160,30 +160,18 @@ def close_previous_window(executable):
                          f"The previous installation check returned Windows code {result.returncode}."))
 
 
-def shortcuts(executable, programs, previous=None):
+def shortcuts(executable, programs):
     folder = programs / product.NAME
     folder.mkdir(parents=True, exist_ok=True)
     shortcut = folder / (product.NAME + ".lnk")
     windows_shortcuts.write(shortcut, executable)
-    roots = {executable.parent.parent}
-    if previous:
-        roots.add(previous.parent.parent)
-    for name, arguments in ((product.LEGACY_NAME, ""), ("Claude Web", "--open-web")):
-        legacy = programs / product.LEGACY_NAME / (name + ".lnk")
-        if legacy.is_file():
-            try:
-                old_target, _ = windows_shortcuts.read(legacy)
-                if any(old_target.is_relative_to(root) for root in roots):
-                    windows_shortcuts.write(legacy, executable, arguments)
-            except OSError:
-                continue
     return shortcut
 
 
-def refresh_shortcuts(executable, previous=None):
+def refresh_shortcuts(executable):
     report = executable.parent.parent / "shortcut-error.txt"
     try:
-        shortcuts(executable, windows_shortcuts.programs_folder(), previous)
+        shortcuts(executable, windows_shortcuts.programs_folder())
         report.unlink(missing_ok=True)
     except OSError as error:
         try:
@@ -213,30 +201,20 @@ def show_error(error):
 def main():
     payload = Path(__file__).with_name("payload.zip")
     test = len(sys.argv) == 3 and sys.argv[1] == "--verify"
-    restart = len(sys.argv) == 3 and sys.argv[1] == "--restart-update"
-    silent = restart or (len(sys.argv) == 3 and sys.argv[1] == "--silent-update")
-    if len(sys.argv) != 1 and not (test or silent):
+    if len(sys.argv) != 1 and not test:
         return 1
     try:
-        if silent:
-            if not getattr(sys, "frozen", False) or not re.fullmatch(r"[a-f0-9]{64}", sys.argv[2]):
-                return 1
-            with open(sys.executable, "rb") as source:
-                if hashlib.file_digest(source, "sha256").hexdigest() != sys.argv[2]:
-                    return 1
-        local_data = Path(os.environ["LOCALAPPDATA"])
+        local_data = product.data_dir().parent
         previous = None if test else active_executable(local_data)
-        if silent and (previous is None or not previous.is_file()):
-            return 1
-        root = previous.parent.parent if previous else local_data / "Programs" / product.LEGACY_NAME
+        root = previous.parent.parent if previous else local_data / "Programs" / product.NAME
         if test:
             root = Path(sys.argv[2])
-        elif not silent:
+        else:
             root = choose_folder(root)
             if root is None:
                 return 0
         folder = install(payload, root)
-        exe = folder / "ClaudeGate.exe"
+        exe = folder / product.EXECUTABLE
         if test:
             close_previous_window(exe)
             shortcut = shortcuts(exe, root / "Пробное меню Пуск" / "Programs")
@@ -245,28 +223,15 @@ def main():
             image = root / "setup-preview.png"
             result = subprocess.run([str(exe), "--verify", str(image)], cwd=folder, timeout=35)
             return 0 if result.returncode == 0 and image.is_file() else 1
-        if silent:
-            if restart:
-                close_previous_window(previous)
-            result = subprocess.run([str(exe), "--apply-update"], cwd=folder, timeout=240)
-            if result.returncode == 0:
-                refresh_shortcuts(exe, previous)
-                if restart:
-                    subprocess.Popen([str(exe)], cwd=folder)
-            elif restart:
-                subprocess.Popen([str(previous)], cwd=previous.parent)
-                show_error(tr("Gate не смог применить обновление. Прежняя версия запущена снова.",
-                              "Gate could not apply the update. The previous version reopened."))
-            return result.returncode
         close_previous_window(previous or exe)
-        moved = previous is not None and previous.parent.parent != root
-        if moved and subprocess.run([str(exe), "--apply-install-location"], cwd=folder, timeout=240).returncode:
+        changed = previous is not None and previous != exe
+        if changed and subprocess.run([str(exe), "--apply-install-location"], cwd=folder, timeout=240).returncode:
             raise OSError(tr("Не удалось переключить фоновую задачу на новую папку. Прежняя установка сохранена.",
                             "Could not switch the background task to the new folder. The previous installation was kept."))
-        refresh_shortcuts(exe, previous)
-        subprocess.Popen([str(exe)] if moved else [str(exe), "--first-run"], cwd=folder)
+        refresh_shortcuts(exe)
+        subprocess.Popen([str(exe)] if previous else [str(exe), "--first-run"], cwd=folder)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        if not test and (not silent or restart):
+        if not test:
             show_error(error)
         return 1
     return 0

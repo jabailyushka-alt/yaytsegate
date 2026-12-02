@@ -10,7 +10,6 @@ from uuid import uuid4
 import psutil
 
 import automatic
-import desktop
 from gate import ENV, Closed
 
 FILE = ENV / "routing-rules.json"
@@ -23,10 +22,6 @@ class Rule:
     name: str
     target: str
     profile: str | None = None
-
-
-CLAUDE_SITE = Rule("claude-web", "site", "Claude", "https://claude.ai/")
-CLAUDE_APP = Rule("claude-desktop", "package", "Claude Desktop", desktop.FAMILY)
 
 
 def website(value):
@@ -60,7 +55,7 @@ def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True):
         target = website(target)
     elif kind == "app":
         target = executable(target, must_exist=must_exist)
-    elif kind != "package" or id != CLAUDE_APP.id or target != desktop.FAMILY:
+    else:
         raise ValueError(tr("Неизвестный тип правила.", "Unknown rule type."))
     rule_id = id or uuid4().hex
     if not re.fullmatch(r"[a-z0-9-]{1,64}", rule_id) or (profile is not None and not isinstance(profile, str)):
@@ -71,7 +66,7 @@ def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True):
 
 def load():
     if not FILE.exists():
-        return [CLAUDE_SITE, CLAUDE_APP]
+        return []
     data = automatic.read_json(FILE)
     if not isinstance(data, list):
         raise ValueError(tr("Не удалось прочитать список правил.", "Could not read the rules."))
@@ -111,7 +106,4 @@ def processes(rules):
                     found[process.pid] = app_rules[key]
             except (psutil.Error, OSError):
                 continue
-    claude = next((rule for rule in rules if rule.kind == "package"), None)
-    if claude:
-        found.update((item.pid, claude) for item in desktop.processes() if desktop.main_process(item))
     return found

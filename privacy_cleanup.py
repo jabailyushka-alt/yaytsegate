@@ -1,4 +1,4 @@
-"""Opt-in, local-only removal of Claude site data and the Claude Desktop package data."""
+"""Local, opt-in browser cookie cleanup and cache discovery."""
 from i18n import tr
 import configparser
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import re
 import queue
-import shutil
 import sqlite3
 import subprocess
 import threading
@@ -24,11 +23,8 @@ import psutil
 
 import automatic
 import browser_setup
-import desktop
 from gate import ENV
-import integration
 
-DOMAINS = ("claude.ai", "claude.com", "claudeusercontent.com", "anthropic.com")
 SITE_HELP = "https://support.google.com/chrome/answer/95647?hl=ru"
 COOKIE_EXCEPTIONS = ENV / "cookie-exceptions.json"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
@@ -59,7 +55,7 @@ class Result:
     note: str = ""
 
 
-def related(host, domains=DOMAINS):
+def related(host, domains):
     if not isinstance(host, str):
         return False
     host = host.casefold().strip(".")
@@ -150,15 +146,6 @@ def close_windows(processes, timeout=1.5):
     psutil.wait_procs(processes, timeout=timeout)
 
 
-def finish_shutdown(processes):
-    for process in processes:
-        try:
-            process.terminate()
-        except psutil.Error:
-            continue
-    psutil.wait_procs(processes, timeout=3)
-
-
 def gecko_profile_paths(root):
     profiles = configparser.ConfigParser(interpolation=None)
     profiles.read(root / "profiles.ini", encoding="utf-8-sig")
@@ -231,7 +218,7 @@ def profiles_for(browser, executable):
                 yield Profile(browser.name, executable, folder.resolve())
 
 
-def cookie_rows(file, gecko=False, domains=DOMAINS, *, all_sites=False, exceptions=()):
+def cookie_rows(file, gecko=False, *, exceptions=()):
     if not file.is_file():
         return 0
     table, hostname, partition = ("moz_cookies", "host", "originAttributes") if gecko else (
@@ -241,51 +228,19 @@ def cookie_rows(file, gecko=False, domains=DOMAINS, *, all_sites=False, exceptio
         if hostname not in columns:
             raise sqlite3.OperationalError("Unsupported cookie database")
         sql = f"DELETE FROM {table}"
-        wanted = exceptions if all_sites else domains
-        if wanted:
-            db.create_function("selected_host", 1, lambda name: related(name, wanted))
-            db.create_function("selected_partition", 1, lambda key: partition_scope(key, wanted))
+        if exceptions:
+            db.create_function("selected_host", 1, lambda name: related(name, exceptions))
+            db.create_function("selected_partition", 1, lambda key: partition_scope(key, exceptions))
             condition = f"selected_host({hostname})"
             if partition in columns:
                 condition += f" OR selected_partition({partition})"
-            sql += f" WHERE NOT ({condition})" if all_sites else f" WHERE {condition}"
-        elif not all_sites:
-            return 0
+            sql += f" WHERE NOT ({condition})"
         db.execute("PRAGMA secure_delete=ON")
         with db:
             removed = db.execute(sql).rowcount
         if removed:
             db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         return removed
-
-
-def remove_tree(path, parent):
-    if not path.is_dir() or path.is_symlink() or path.is_junction():
-        return
-    if path.resolve().parent != parent.resolve():
-        raise OSError("Unexpected cleanup directory")
-    shutil.rmtree(path)
-
-
-def gecko_data(profile, domains=DOMAINS):
-    for bucket in ("default", "permanent", "temporary"):
-        folder = profile.folder / "storage" / bucket
-        if not folder.is_dir() or folder.resolve().parent != (profile.folder / "storage").resolve():
-            continue
-        for entry in folder.iterdir():
-            origin, _, attributes = entry.name.partition("^")
-            match = re.fullmatch(r"https?\+\+\+([^+]+)(?:\+\d+)?", origin, re.I)
-            if (match and related(match[1], domains)) or partition_scope(attributes, domains):
-                remove_tree(entry, folder)
-
-
-def chromium_indexeddb(profile, domains=DOMAINS):
-    root = profile.folder / "IndexedDB"
-    if root.is_dir():
-        for folder in root.iterdir():
-            match = re.fullmatch(r"https?_(.+)_\d+\.indexeddb\.(?:blob|leveldb)", folder.name, re.I)
-            if match and related(match[1], domains):
-                remove_tree(folder, root)
 
 
 def chromium_sites(profile, domains):
@@ -406,31 +361,7 @@ class ChromiumDataPipe:
             self.process.wait(timeout=4)
 
 
-def chromium_clear(profile, origins):
-    # Chrome intentionally disables debugging on its standard profile. Respect that restriction.
-    chrome_default = Path(os.environ["LOCALAPPDATA"]) / CHROMIUM_DIRS["Chrome"]
-    if profile.chromium_root is None or (profile.browser == "Chrome" and
-                                        profile.chromium_root == chrome_default.resolve()):
-        return False
-    pipe = ChromiumDataPipe(profile)
-    try:
-        targets = pipe.call("Target.getTargets").get("targetInfos", [])
-        target = next((info["targetId"] for info in targets if info.get("url") == "about:blank"), None)
-        if not target:
-            target = pipe.call("Target.createTarget", {"url": "about:blank"})["targetId"]
-        session = pipe.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-        for origin in sorted(origins):
-            if not re.fullmatch(r"https?://[a-z0-9.-]+(?::[0-9]{1,5})?", origin):
-                continue
-            pipe.call("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"}, session=session)
-        return True
-    except (OSError, KeyError, queue.Empty):
-        return False
-    finally:
-        pipe.close()
-
-
-def clean_browser(browser, exe, profiles, all_sites, exceptions, step):
+def clean_browser(browser, exe, profiles, exceptions, step):
     outcome = Result(browser.name, profiles=len(profiles))
     close_windows(list(browser_processes(exe)), timeout=4)
     if list(browser_processes(exe)):
@@ -441,22 +372,9 @@ def clean_browser(browser, exe, profiles, all_sites, exceptions, step):
     for profile in profiles:
         gecko = browser.name in {"Firefox", "LibreWolf", "Waterfox"}
         try:
-            if gecko:
-                outcome.cookies += cookie_rows(profile.folder / "cookies.sqlite", True,
-                                               all_sites=all_sites, exceptions=exceptions)
-                if not all_sites:
-                    gecko_data(profile)
-                    outcome.complete = False
-                    outcome.note = tr("Cookies и хранилище сайта удалены. Общий кэш и история очищаются в Firefox.", "Cookies and site storage were cleared. Clear the shared cache and history from Firefox.")
-            else:
-                sites = chromium_sites(profile, DOMAINS) if not all_sites else None
-                for name in ("Network/Cookies", "Cookies"):
-                    outcome.cookies += cookie_rows(profile.folder / name, all_sites=all_sites, exceptions=exceptions)
-                if not all_sites:
-                    chromium_indexeddb(profile)
-                    if not chromium_clear(profile, sites):
-                        outcome.complete = False
-                        outcome.note = tr("Cookies и базы сайта удалены. Часть хранилищ очищается в браузере.", "Cookies and site databases were cleared. Some storage must be cleared from the browser.")
+            paths = ("cookies.sqlite",) if gecko else ("Network/Cookies", "Cookies")
+            for name in paths:
+                outcome.cookies += cookie_rows(profile.folder / name, gecko, exceptions=exceptions)
         except (OSError, sqlite3.Error, subprocess.SubprocessError):
             outcome.complete = False
             outcome.note = tr("Часть файлов была недоступна. Проверьте, что браузер полностью закрыт.", "Some files were unavailable. Make sure the browser is fully closed.")
@@ -465,90 +383,7 @@ def clean_browser(browser, exe, profiles, all_sites, exceptions, step):
     return outcome
 
 
-def empty_package_data(local):
-    package_dir = local / "Packages"
-    package = package_dir / desktop.FAMILY
-    if not package.is_dir() or package.is_symlink() or package.is_junction():
-        raise OSError(tr("Папка данных пакета Claude недоступна.", "The Claude package data folder is unavailable."))
-    if package.resolve() != package_dir.resolve() / desktop.FAMILY:
-        raise OSError(tr("Папка данных Claude находится вне каталога пакетов.", "The Claude data folder is outside the packages directory."))
-    left = []
-    for name in ("LocalCache", "LocalState", "RoamingState", "TempState", "AC", "Settings"):
-        root = package / name
-        if not root.exists():
-            continue
-        try:
-            if not root.is_dir() or root.is_junction() or root.is_symlink() or root.resolve().parent != package.resolve():
-                raise OSError("Unexpected profile directory")
-            for entry in root.iterdir():
-                if entry.is_symlink() or entry.is_junction() or entry.resolve().parent != root.resolve():
-                    raise OSError("Unexpected profile entry")
-                if entry.is_dir():
-                    remove_tree(entry, root)
-                else:
-                    entry.unlink()
-            if any(root.iterdir()):
-                raise OSError("Data still exists")
-        except OSError:
-            left.append(name)
-    return left
-
-
-def reset_desktop():
-    command = """
-    $app=Get-AppxPackage -Name 'Claude' | Where-Object PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc' |
-        Select-Object -First 1
-    if(!$app){'MISSING'; exit 0}
-    try {
-        Reset-AppxPackage -Package $app.PackageFullName -Confirm:$false | Out-Null
-        'RESET'
-    } catch {
-        'ERROR ' + ('{0:X8}' -f $_.Exception.HResult)
-    }
-    """
-    try:
-        local = Path(os.environ["LOCALAPPDATA"])
-        as_package = (local / "Packages" / desktop.FAMILY).resolve()
-        cli = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser().resolve()
-        if cli.is_relative_to(as_package):
-            return Result("Claude Desktop", complete=False,
-                          note=tr("Сброс пропущен, чтобы сохранить папку сессий Claude Code внутри пакета.", "Reset skipped to preserve the Claude Code session folder inside the package."))
-        close_windows(list(desktop.package_processes()))
-        finish_shutdown(list(desktop.package_processes()))
-        if list(desktop.package_processes()):
-            return Result("Claude Desktop", complete=False, note=tr("Claude Desktop всё ещё запущен. Закройте его и повторите.", "Claude Desktop is still running. Close it and try again."))
-        try:
-            response = integration.ps(command).splitlines()[-1]
-        except (OSError, IndexError, subprocess.SubprocessError):
-            response = ""
-        if response == "MISSING":
-            return Result("Claude Desktop", complete=False, note=tr("Windows-версия Claude Desktop (MSIX) не найдена.", "Claude Desktop for Windows (MSIX) was not found."))
-        root = local / "Claude"
-        log_issue = False
-        try:
-            if not root.is_symlink() and not root.is_junction():
-                remove_tree(root / "logs", root)
-        except OSError:
-            log_issue = True
-        if response == "RESET":
-            return Result("Claude Desktop", profiles=1, complete=not log_issue,
-                          note=tr("Данные приложения сброшены. Журнал остался заблокирован.", "App data was reset. The log file stayed locked.") if log_issue
-                          else tr("Windows сбросила данные приложения.", "Windows reset the app data."))
-        # Some package revisions reject Reset-AppxPackage. Clean the same user's package data in place.
-        if list(desktop.package_processes()):
-            return Result("Claude Desktop", complete=False, note=tr("Claude Desktop вновь запустился во время очистки.", "Claude Desktop restarted during cleanup."))
-        left = empty_package_data(local)
-        if log_issue:
-            left.append(tr("журнал Claude", "Claude log"))
-        if left:
-            return Result("Claude Desktop", profiles=1, complete=False,
-                          note=tr("Часть папок осталась заблокирована Windows. ", "Windows still has some folders locked. ") + ", ".join(left))
-        return Result("Claude Desktop", profiles=1, note=tr("Локальный профиль приложения очищен.", "The local app profile was cleared."))
-    except (OSError, subprocess.SubprocessError, psutil.Error) as error:
-        return Result("Claude Desktop", complete=False, note=tr("Не удалось очистить папку Claude Desktop. ", "Could not clear the Claude Desktop folder. ") + str(error))
-
-
-def clear_local(progress, *, all_sites=False, exceptions=()):
+def clear_local(progress, *, exceptions=()):
     progress(0, 0, tr("Ищу профили браузеров…", "Finding browser profiles…"))
     inventory = []
     outcomes = {}
@@ -558,7 +393,7 @@ def clear_local(progress, *, all_sites=False, exceptions=()):
             inventory.append((browser, exe, profiles))
         elif browser.name not in CHROMIUM_DIRS and browser.name not in {"Firefox", "Opera", "LibreWolf", "Waterfox"}:
             outcomes[browser.name] = Result(browser.name, complete=False, note=tr("Профили этого браузера не обслуживаются.", "This browser's profiles are unsupported."))
-    total = sum(len(rows) for _, _, rows in inventory) + (0 if all_sites else 1)
+    total = sum(len(rows) for _, _, rows in inventory)
     done = 0
     guard = threading.Lock()
 
@@ -568,18 +403,10 @@ def clear_local(progress, *, all_sites=False, exceptions=()):
             done += count
             progress(done, total, tr(f"Обработано · {name}", f"Done · {name}"))
 
-    def reset():
-        try:
-            return reset_desktop()
-        finally:
-            step("Claude Desktop", 1)
-
     progress(0, total, tr("Закрываю приложения и очищаю профили…", "Closing apps and clearing profiles…"))
     with ThreadPoolExecutor(max_workers=5) as pool:
-        tasks = {pool.submit(clean_browser, browser, exe, rows, all_sites, exceptions, step): browser.name
+        tasks = {pool.submit(clean_browser, browser, exe, rows, exceptions, step): browser.name
                  for browser, exe, rows in inventory}
-        if not all_sites:
-            tasks[pool.submit(reset)] = "Claude Desktop"
         for task in as_completed(tasks):
             name = tasks[task]
             try:

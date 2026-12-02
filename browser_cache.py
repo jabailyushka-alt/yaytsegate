@@ -1,4 +1,4 @@
-"""Clear the selected browser's HTTP cache while keeping Claude origins."""
+"""Clear the selected browser's HTTP cache while keeping configured exceptions."""
 import hashlib
 import json
 import os
@@ -58,7 +58,7 @@ def gecko_key(file):
     return GECKO_KEY.fullmatch(raw.decode("utf-8", errors="replace"))
 
 
-def clean_gecko(profile):
+def clean_gecko(profile, exceptions=()):
     removed = skipped = 0
     roots = {path.resolve() for path in gecko_entries(profile) if path.is_dir()}
     for root in roots:
@@ -69,7 +69,7 @@ def clean_gecko(profile):
                 key = gecko_key(file)
                 if key is None or not privacy.host(key[2]):
                     skipped += 1
-                elif not (privacy.related(privacy.host(key[2])) or privacy.partition_scope(key[1], privacy.DOMAINS)):
+                elif not (privacy.related(privacy.host(key[2]), exceptions) or privacy.partition_scope(key[1], exceptions)):
                     file.unlink()
                     removed += 1
             except (OSError, struct.error):
@@ -77,8 +77,10 @@ def clean_gecko(profile):
     return removed, skipped
 
 
-def protected_origins(profile):
-    origins = privacy.chromium_sites(profile, privacy.DOMAINS)
+def protected_origins(profile, exceptions):
+    if not exceptions:
+        return set()
+    origins = privacy.chromium_sites(profile, exceptions)
     cache = profile.folder / "Cache" / "Cache_Data"
     if not cache.is_dir():
         return origins
@@ -92,19 +94,19 @@ def protected_origins(profile):
                 chunk = tail + block
                 for match in URL_ORIGIN.finditer(chunk):
                     address = match[0].decode("ascii").lower()
-                    if privacy.related(privacy.host(address)):
+                    if privacy.related(privacy.host(address), exceptions):
                         origins.add(address)
                 for match in PARTITIONED_KEY.finditer(chunk):
-                    if privacy.related(privacy.host(match[1].decode("ascii", errors="replace"))):
+                    if privacy.related(privacy.host(match[1].decode("ascii", errors="replace")), exceptions):
                         origins.add(match[2].decode("ascii").lower())
                 tail = chunk[-1200:]
     return origins
 
 
-def clean_chromium(profile):
+def clean_chromium(profile, exceptions=()):
     if profile.browser == "Chrome" or profile.chromium_root is None:
         return False
-    exclude = sorted(protected_origins(profile))
+    exclude = sorted(protected_origins(profile, exceptions))
     if any(privacy.browser_processes(profile.executable)):
         return False
     pipe = privacy.ChromiumDataPipe(profile, EXTENSION)
@@ -133,7 +135,7 @@ def clean_chromium(profile):
         pipe.close()
 
 
-def clean(browser, executable, progress):
+def clean(browser, executable, progress, *, exceptions=()):
     profiles = list(dict.fromkeys(privacy.profiles_for(browser, executable)))
     message = tr("Закройте окна выбранного браузера и дождитесь завершения загрузок. Затем повторите очистку.",
                  "Close the selected browser after its downloads finish, then retry.")
@@ -148,12 +150,12 @@ def clean(browser, executable, progress):
             raise ValueError(message)
         try:
             if browser.name in GECKO:
-                count, unknown = clean_gecko(profile)
+                count, unknown = clean_gecko(profile, exceptions)
                 completed += 1
                 removed += count
                 skipped += unknown
             else:
-                completed += clean_chromium(profile)
+                completed += clean_chromium(profile, exceptions)
         except (OSError, subprocess.SubprocessError):
             continue
     progress(len(profiles), len(profiles), browser.name)

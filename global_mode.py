@@ -16,6 +16,7 @@ import automatic
 import catalog
 import gate
 import integration
+import product
 import routing_rules
 
 OPTIONS = gate.ENV / "global-options.json"
@@ -190,7 +191,7 @@ def system_proxy(root):
         if row.state == 2 and gate.local_side(row) == local:
             binary, _ = gate.process_details(row.pid)
             if binary.is_relative_to((root / "bin").resolve()):
-                return automatic.Route((), local, row.pid)
+                return automatic.Route(local, row.pid)
     raise gate.Closed(tr("Ожидаю запуска системного прокси v2rayN.", "Waiting for the v2rayN system proxy to start."))
 
 
@@ -219,7 +220,7 @@ def clean_browser_before_web():
     profiles = list(dict.fromkeys(privacy_cleanup.profiles_for(browser, executable)))
     if not profiles:
         raise gate.Closed(tr("У браузера не найдены профили, в которых можно безопасно очистить cookies.", "No supported profiles were found for this browser."))
-    result = privacy_cleanup.clean_browser(browser, executable, profiles, True,
+    result = privacy_cleanup.clean_browser(browser, executable, profiles,
                                            privacy_cleanup.cookie_exceptions(), lambda *_: None)
     if not result.complete:
         raise gate.Closed(result.note or tr("Очистка cookies не завершилась.", "Cookie cleanup did not finish."))
@@ -232,7 +233,7 @@ def switching():
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
     kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    handle = kernel.CreateMutexW(None, False, r"Local\ClaudeGate.GlobalSwitch")
+    handle = kernel.CreateMutexW(None, False, fr"Local\{product.APP_ID}.GlobalSwitch")
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -249,7 +250,7 @@ def switching():
 def prepare(root, profile=None):
     with switching():
         rows = catalog.profiles(root)
-        approvals, priority = automatic.preferences(rows)
+        approvals, priority = automatic.preferences()
         if not approvals:
             raise gate.Closed(tr("Отметь хотя бы один сервер v2rayN.", "Select at least one v2rayN server."))
         if not gate.v2ray_running(root):

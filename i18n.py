@@ -1,9 +1,8 @@
 """Language preference shared by settings, the tray and the installer."""
 from functools import lru_cache
-import os
-from pathlib import Path
+import product
 
-PREFERENCE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ClaudeNodeGate" / "language.txt"
+PREFERENCE = product.data_dir() / "language.txt"
 
 
 @lru_cache(maxsize=2)
