@@ -293,7 +293,7 @@ class Snapshot(QThread):
             self.wake.clear()
 
     def collect(self, forced):
-        data = {"clients": clients.discover(0 if forced else 5)}
+        data = {"at": time.monotonic(), "clients": clients.discover(0 if forced else 5)}
         try:
             client = clients.active(data["clients"])
         except Closed as error:
@@ -978,6 +978,9 @@ class Window(Frameless, QWidget):
         if "error" in data:
             self.footer.setText(data["error"])
             return
+        if self.data and data.get("at", 0) < getattr(self, "choice_at", 0):
+            # collected before the last click: keep what the user just ticked instead of flashing the old state
+            data["approved"], data["priority"] = self.data.get("approved", set()), self.data.get("priority")
         self.data = data
         self.updating = True
         try:
@@ -1269,10 +1272,10 @@ class Window(Frameless, QWidget):
         except OSError:
             alert(self, product.NAME, tr("Не удалось сохранить выбор.", "Could not save your selection."))
         self.data["approved"], self.data["priority"] = approved, first
+        self.choice_at = time.monotonic()
         if not getattr(self, "held_order", None):
             self.held_order = {item: index for index, item in enumerate(self.shown_ids)}
-        self.mark_servers()
-        self.snapshot.refresh()
+        self.mark_servers()  # the background task reads the choice from disk; no heavy refresh needed
 
     def mark_servers(self):
         """Show the new choice on the rows already on screen: no rebuild, so a tick is instant."""
@@ -1319,6 +1322,10 @@ class Window(Frameless, QWidget):
         category = self.render_categories(catalog_rows)
         signature = self.server_signature(category)
         if signature == self.shown:
+            return
+        if (self.shown and signature[0] == self.shown[0] and signature[3:] == self.shown[3:] and
+                (self.held_order or self.sort_box.currentData() != "ticked")):
+            self.mark_servers()  # only ticks or the star changed: the rows stay, so does the scroll position
             return
         self.shown = signature
         bar = self.server_scroll.verticalScrollBar()
