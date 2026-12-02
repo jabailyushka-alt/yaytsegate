@@ -89,6 +89,7 @@ QLabel#pageTitle { font-size: 32px; font-weight: 700; font-family: "TITLE_FAMILY
 QLabel#pageSub, QLabel#muted, QLabel#detail, QLabel#desc { color: %(text2)s; }
 QLabel#pageSub { font-size: 14px; }
 QLabel#desc { font-size: 12px; }
+QLabel#bannerText { color: %(text)s; font-size: 13px; }
 QLabel#section { font-size: 12px; font-weight: 600; color: %(text2)s; padding: 0 2px 4px 2px; }
 QLabel#big { font-size: 18px; font-weight: 600; font-family: "TITLE_FAMILY"; }
 QLabel#setLabel { font-size: 14px; font-weight: 400; }
@@ -635,6 +636,9 @@ def icon(name, color=None, filled=False):
         p.setBrush(QColor(color))
         for x in (5, 12, 19):
             circle(x, 12, .9)
+    elif name == "close":
+        line((7, 7), (17, 17))
+        line((17, 7), (7, 17))
     elif name == "chevron":
         line((9.5, 6), (15.5, 12), (9.5, 18))
     elif name == "activity":

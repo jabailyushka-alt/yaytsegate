@@ -1,6 +1,9 @@
 """Persistent preferences and status for the routing worker."""
 from dataclasses import dataclass
 import json
+import os
+import threading
+import time
 
 from gate import ENV
 from i18n import tr
@@ -24,15 +27,46 @@ def failure(reason, default=""):
     return tr(*FAILURES[reason]) if reason in FAILURES else default
 
 
+def backup_of(path):
+    return path.with_name(path.name + ".bak")
+
+
 def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    """Settings survive a write cut short by an update, a crash or a power loss: the last good copy is used."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        spare = backup_of(path)
+        if not spare.is_file():
+            raise
+        return json.loads(spare.read_text(encoding="utf-8"))
 
 
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(data), encoding="utf-8")
-    temp.replace(path)
+    text = json.dumps(data)
+    # A name of its own per writer: the window, the tray and the background task may save at the same moment.
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with temp.open("w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    for attempt in range(20):
+        try:
+            temp.replace(path)
+            break
+        except PermissionError:  # another process is reading the file right now
+            if attempt == 19:
+                temp.unlink(missing_ok=True)
+                raise
+            time.sleep(.025)
+    if path != STATUS:
+        try:
+            spare = temp.with_name(temp.name + ".bak")
+            spare.write_text(text, encoding="utf-8")
+            spare.replace(backup_of(path))
+        except OSError:
+            pass
 
 
 def preferences():

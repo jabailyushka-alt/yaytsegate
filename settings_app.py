@@ -409,7 +409,8 @@ def set_row(title, desc="", control=None):
     text.setSpacing(2)
     text.addWidget(label(title, "setLabel"))
     frame.note = wrapped(desc, "desc")
-    frame.note.setVisible(bool(desc))
+    if not desc:  # showing a widget that has no parent yet would open it as a separate window
+        frame.note.hide()
     text.addWidget(frame.note)
     line.addLayout(text, 1)
     if control is not None:
@@ -422,8 +423,18 @@ def describe(row, text):
     row.note.setVisible(bool(text))
 
 
+BROWSERS = [0.0, []]
+
+
+def known_browsers(max_age=30.0):
+    """Installed browsers, looked up at most every half minute: the lookup touches the registry and disk."""
+    if time.monotonic() - BROWSERS[0] > max_age:
+        BROWSERS[:] = [time.monotonic(), link_router.browsers()]
+    return list(BROWSERS[1])
+
+
 def browser_title(executable):
-    for name, exe in link_router.browsers():
+    for name, exe in known_browsers():
         if os.path.normcase(exe) == os.path.normcase(executable or ""):
             return name
     return Path(executable or "browser").stem.capitalize()
@@ -510,6 +521,7 @@ class Window(Frameless, QWidget):
         self.page_boxes = []
         self.tags = []
         self.shown_ids = []
+        self.server_widgets = {}
         self.held_order = None
         self.content = QWidget()
         root = QHBoxLayout(self.content)
@@ -582,24 +594,31 @@ class Window(Frameless, QWidget):
         top.addWidget(self.window_controls, 0, Qt.AlignmentFlag.AlignTop)
         column.addWidget(topbar)
 
+        # A Notion callout in the same column as the page below it, so both edges line up.
         self.banner = QWidget()
-        self.banner_holder = QHBoxLayout(self.banner)
+        holder = QHBoxLayout(self.banner)
+        holder.setContentsMargins(0, 0, 0, 0)
+        lane = QWidget()
+        lane.setMaximumWidth(px(980))
+        holder.addWidget(lane)
+        self.banner_holder = QHBoxLayout(lane)
         callout = QFrame(objectName="callout")
-        callout.setMaximumWidth(px(860))
         banner_row = QHBoxLayout(callout)
-        banner_row.setContentsMargins(px(14), px(8), px(8), px(8))
-        banner_row.setSpacing(px(10))
+        banner_row.setContentsMargins(px(14), px(10), px(6), px(10))
+        banner_row.setSpacing(px(12))
         mark = QLabel()
-        mark.setPixmap(icon("network").pixmap(px(18), px(18)))
-        banner_row.addWidget(mark)
+        mark.setPixmap(icon("network", C["text2"]).pixmap(px(20), px(20)))
+        banner_row.addWidget(mark, 0, Qt.AlignmentFlag.AlignTop)
         self.banner_text = wrapped("", "bannerText")
         banner_row.addWidget(self.banner_text, 1)
         banner_open = QPushButton(tr("Посмотреть", "Review"), objectName="quiet")
+        banner_open.setCursor(Qt.CursorShape.PointingHandCursor)
         banner_open.clicked.connect(self.review_neighbors)
-        banner_row.addWidget(banner_open)
-        self.banner_holder.addStretch(1)
-        self.banner_holder.addWidget(callout, 100)
-        self.banner_holder.addStretch(1)
+        banner_row.addWidget(banner_open, 0, Qt.AlignmentFlag.AlignVCenter)
+        banner_close = icon_button("close", tr("Скрыть", "Dismiss"))
+        banner_close.clicked.connect(self.dismiss_neighbors)
+        banner_row.addWidget(banner_close, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.banner_holder.addWidget(callout)
         self.banner.hide()
         column.addWidget(self.banner)
 
@@ -664,7 +683,8 @@ class Window(Frameless, QWidget):
         margin = px(20) if narrow else px(36) if compact else px(56)
         for box in self.page_boxes:
             box.setContentsMargins(margin, px(6), margin, px(16))
-        self.banner_holder.setContentsMargins(margin, px(6), margin, 0)
+        # the page below keeps room for its scroll bar on the right
+        self.banner_holder.setContentsMargins(margin, px(6), margin + px(8), px(4))
         self.footer.setContentsMargins(margin, 0, margin, px(10))
         for tag in self.tags:
             try:
@@ -725,7 +745,8 @@ class Window(Frameless, QWidget):
         self.page_boxes.append(box)
         box.addWidget(label(title, "pageTitle"))
         sub = wrapped(subtitle, "pageSub")
-        sub.setVisible(bool(subtitle))
+        if not subtitle:
+            sub.hide()
         box.addWidget(sub)
         box.addSpacing(px(18))
         if scroll:
@@ -1008,6 +1029,10 @@ class Window(Frameless, QWidget):
         delay = data.get("delays", {})
         active = data.get("selected")
         for id, meta in self.controls.items():
+            look = (id == active, delay.get(id))
+            if getattr(meta, "look", None) == look:
+                continue
+            meta.look = look
             online = id == active
             meta.set_online(online)
             if online:
@@ -1062,9 +1087,11 @@ class Window(Frameless, QWidget):
             tr("Работает в фоне и запускается вместе с Windows.", "Runs in the background and starts with Windows.")
             if installed else tr("Фоновая работа не настроена.", "Background work is not set up."))
         self.setup_button.setText(tr("Отключить", "Turn off") if installed else tr("Настроить", "Set up"))
-        self.setup_button.setObjectName("quiet" if installed else "primary")
-        self.setup_button.style().unpolish(self.setup_button)
-        self.setup_button.style().polish(self.setup_button)
+        look = "quiet" if installed else "primary"
+        if self.setup_button.objectName() != look:
+            self.setup_button.setObjectName(look)
+            self.setup_button.style().unpolish(self.setup_button)
+            self.setup_button.style().polish(self.setup_button)
 
     def show_neighbors(self, data):
         found = data.get("neighbors", [])
@@ -1108,9 +1135,12 @@ class Window(Frameless, QWidget):
         else:
             self.banner.hide()
 
-    def review_neighbors(self):
+    def dismiss_neighbors(self):
         neighbors.mark_seen(self.data.get("neighbors", []))
         self.banner.hide()
+
+    def review_neighbors(self):
+        self.dismiss_neighbors()
         self.select_page(2)
 
     # ------------------------------------------------------------ servers
@@ -1185,8 +1215,44 @@ class Window(Frameless, QWidget):
         self.data["approved"], self.data["priority"] = approved, first
         if not getattr(self, "held_order", None):
             self.held_order = {item: index for index, item in enumerate(self.shown_ids)}
-        self.render_servers()
+        self.mark_servers()
         self.snapshot.refresh()
+
+    def mark_servers(self):
+        """Show the new choice on the rows already on screen: no rebuild, so a tick is instant."""
+        approved = self.data.get("approved", set())
+        priority = self.data.get("priority")
+        catalog_rows = self.data.get("servers", [])
+        for row, check, star in self.server_widgets.values():
+            checked, first = row.approval in approved, row.approval == priority
+            for widget, value in ((check, checked), (star, first)):
+                if widget.isChecked() != value:
+                    widget.blockSignals(True)
+                    widget.setChecked(value)
+                    widget.blockSignals(False)
+            star.setEnabled(checked)
+            self.paint_star(star, first)
+        self.count.setText(f"{sum(row.approval in approved for row in catalog_rows)} / {len(catalog_rows)}")
+        self.shown = self.server_signature(self.render_categories(catalog_rows))
+
+    @staticmethod
+    def paint_star(star, first):
+        if getattr(star, "first", None) == first:
+            return
+        star.first = first
+        star.setIcon(icon("star", C.get("yellow", WARM), filled=True) if first else icon("star"))
+        tip = tr("Убрать приоритет", "Remove priority") if first else tr("Сделать сервером по умолчанию",
+                                                                         "Make default")
+        star.setToolTip(tip)
+        star.setAccessibleName(tip)
+
+    def server_signature(self, category):
+        catalog_rows = self.data.get("servers", [])
+        client = self.data.get("client")
+        return (tuple(catalog_rows), frozenset(self.data.get("approved", set())), self.data.get("priority"),
+                self.search.text().strip().casefold(), category, client and client.key, client and client.running,
+                self.sort_box.currentData(),
+                tuple(sorted(self.data.get("delays", {}).items())) if self.sort_box.currentData() == "delay" else ())
 
     def render_servers(self):
         catalog_rows = self.data.get("servers", [])
@@ -1195,9 +1261,7 @@ class Window(Frameless, QWidget):
         query = self.search.text().strip().casefold()
         client = self.data.get("client")
         category = self.render_categories(catalog_rows)
-        signature = (tuple(catalog_rows), frozenset(approved), priority, query, category, client and client.key,
-                     client and client.running, self.sort_box.currentData(),
-                     tuple(sorted(self.data.get("delays", {}).items())) if self.sort_box.currentData() == "delay" else ())
+        signature = self.server_signature(category)
         if signature == self.shown:
             return
         self.shown = signature
@@ -1209,16 +1273,36 @@ class Window(Frameless, QWidget):
                 item.widget().hide()
                 item.widget().deleteLater()
         self.controls.clear()
+        self.server_widgets = {}
         self.shown_ids = []
         self.tags = []
         self.count.setText(f"{sum(row.approval in approved for row in catalog_rows)} / {len(catalog_rows)}")
-        displayed = 0
-        for row in self.ordered(catalog_rows, approved, priority):
-            if category and row.group != category:
-                continue
-            if query and query not in f"{row.name} {row.address} {row.port} {row.group}".casefold():
-                continue
-            self.shown_ids.append(row.id)
+        shown = [row for row in self.ordered(catalog_rows, approved, priority)
+                 if (not category or row.group == category) and
+                 (not query or query in f"{row.name} {row.address} {row.port} {row.group}".casefold())]
+        self.shown_ids = [row.id for row in shown]
+        self.render_job = getattr(self, "render_job", 0) + 1
+        if not shown:
+            self.server_empty(client, query)
+            return
+        self.server_batch(self.render_job, shown, 0, position)
+
+    def server_batch(self, job, shown, start, position):
+        """Add the next rows; the first screenful at once, the rest a few at a time between other events."""
+        if job != self.render_job:
+            return
+        try:
+            self.rows.count()
+        except RuntimeError:  # the window was rebuilt meanwhile
+            return
+        approved = self.data.get("approved", set())
+        priority = self.data.get("priority")
+        # the first batch reaches the saved scroll position, so the list does not jump
+        first = 30 + position // max(1, px(46))
+        end = min(len(shown), start + (first if start == 0 else 40))
+        if start:
+            self.rows.takeAt(self.rows.count() - 1)  # the stretch at the bottom
+        for row in shown[start:end]:
             frame = QFrame(objectName="row")
             line = QHBoxLayout(frame)
             frame.setMinimumHeight(px(46))
@@ -1258,28 +1342,35 @@ class Window(Frameless, QWidget):
             star.setChecked(first)
             star.setEnabled(checked)
             star.toggled.connect(lambda state, item=row: self.update_profile(item, state, priority=True))
+            star.first = first
             line.addWidget(star)
+            self.server_widgets[row.id] = (row, check, star)
             self.rows.addWidget(frame)
-            displayed += 1
-        if not displayed:
-            if client is None:
-                text = tr("Установи v2rayN, Hiddify или другой клиент с Clash API — Яйцегейт найдёт его сам.",
-                          "Install v2rayN, Hiddify or another Clash API client — Yaytsegate will find it.")
-            elif not client.running and isinstance(client, clients.Clash):
-                text = tr(f"Запусти {client.name}, и здесь появятся его серверы.",
-                          f"Start {client.name} and its servers will appear here.")
-            elif query:
-                text = tr("Ничего не найдено.", "Nothing found.")
-            else:
-                text = tr("Серверов пока нет.", "No servers yet.")
-            empty = wrapped(text, "desc")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setContentsMargins(20, 40, 20, 40)
-            self.rows.addWidget(empty)
         self.rows.addStretch()
         self.adapt()
-        QTimer.singleShot(0, lambda: self.server_scroll.verticalScrollBar().setValue(position))
         self.show_server_meta(self.data)
+        if start == 0 and position:
+            QTimer.singleShot(0, lambda: self.server_scroll.verticalScrollBar().setValue(position))
+        if end < len(shown):
+            QTimer.singleShot(0, lambda: self.server_batch(job, shown, end, position))
+
+    def server_empty(self, client, query):
+        if client is None:
+            text = tr("Установи v2rayN, Hiddify или другой клиент с Clash API — Яйцегейт найдёт его сам.",
+                      "Install v2rayN, Hiddify or another Clash API client — Yaytsegate will find it.")
+        elif not client.running and isinstance(client, clients.Clash):
+            text = tr(f"Запусти {client.name}, и здесь появятся его серверы.",
+                      f"Start {client.name} and its servers will appear here.")
+        elif query:
+            text = tr("Ничего не найдено.", "Nothing found.")
+        else:
+            text = tr("Серверов пока нет.", "No servers yet.")
+        empty = wrapped(text, "desc")
+        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty.setContentsMargins(20, 40, 20, 40)
+        self.rows.addWidget(empty)
+        self.rows.addStretch()
+        self.adapt()
 
     def render_categories(self, catalog_rows):
         """Subscriptions of the client as tabs; returns the selected group or "" for all."""
@@ -1395,6 +1486,10 @@ class Window(Frameless, QWidget):
 
     def show_router(self):
         active = link_router.active()
+        state = (active, link_router.settings().get("fallback") if active else None)
+        if state == getattr(self, "router_state", None):
+            return
+        self.router_state = state
         self.router_note.setVisible(active)
         self.router_button.setVisible(active)
         if active:
@@ -1404,7 +1499,7 @@ class Window(Frameless, QWidget):
                                         f"{browser_title(link_router.fallback() or '')}."))
 
     def offer_link_router(self):
-        found = link_router.browsers()
+        found = known_browsers(0)
         if not found:
             alert(self, product.NAME, tr("Браузеры не найдены.", "No browsers were found."))
             return False
@@ -1693,7 +1788,7 @@ class Window(Frameless, QWidget):
         site_policy = None
         if kind == "site":
             browser.add(tr("Как обычно", "As usual"), None, icon("globe"))
-            for browser_name, exe in link_router.browsers():
+            for browser_name, exe in known_browsers():
                 browser.add(browser_name, exe, program_icon(exe))
             if existing and existing.browser and not browser.has(existing.browser):
                 browser.add(Path(existing.browser).stem, existing.browser)
