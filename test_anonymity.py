@@ -254,3 +254,20 @@ class ToolsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnClockTest(unittest.TestCase):
+    def test_own_clock_added_and_removed(self):
+        import winreg as reg
+        import clock
+        import privacy_guard
+        root = r"Software\YaytsegateTest\Clocks"
+        privacy_guard.update(zone_clock="")
+        slot = clock.show_own("Russian Standard Time", root)
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, root + "\\" + slot) as key:
+            self.assertEqual(reg.QueryValueEx(key, "TzRegKeyName")[0], "Russian Standard Time")
+            self.assertEqual(reg.QueryValueEx(key, "Enable")[0], 1)
+        clock.hide_own(root)
+        with self.assertRaises(OSError):
+            reg.OpenKey(reg.HKEY_CURRENT_USER, root + "\\" + slot)
+        reg.DeleteKey(reg.HKEY_CURRENT_USER, root)

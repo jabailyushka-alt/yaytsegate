@@ -2816,8 +2816,8 @@ class Window(Frameless, QWidget):
             if fix.startswith("zone:"):
                 try:
                     zone = clock.match(fix[5:])
-                    self.footer.setText(tr(f"Часовой пояс: {zone}. Вернуть свой можно в проверке утечек.",
-                                           f"Time zone: {zone}. Restore yours from the leak check."))
+                    self.footer.setText(tr(f"Часовой пояс: {zone}. Твоё время — в часах «Моё время» (наведи на часы в углу). Вернуть пояс можно в проверке утечек.",
+                                           f"Time zone: {zone}. Your own time is in the “Моё время” clock (hover the taskbar clock). Restore it from the leak check."))
                 except (OSError, subprocess.SubprocessError) as error:
                     alert(self, tr("Часовой пояс", "Time zone"), str(error))
         if "guard" in fixable:

@@ -3,7 +3,11 @@
 Sites compare the browser's clock with the country of the address; a mismatch shows a VPN user.
 Changing the zone needs no administrator rights on Windows ("Change the time zone" belongs to Users).
 The zone the user had is kept, so one button returns it.
+While the zone is shifted, Windows shows a second clock «Моё время» with the user's own zone (hover or
+click the taskbar clock), so the real local time is never lost. Windows' main taskbar clock always
+follows the system zone; it cannot be kept apart from what apps and sites see.
 """
+import winreg as reg
 import ctypes
 import subprocess
 
@@ -56,7 +60,54 @@ def match(iana):
     if not privacy_guard.settings().get("zone_backup"):
         privacy_guard.update(zone_backup=before)
     _tzutil("/s", target)
+    try:
+        show_own(privacy_guard.settings().get("zone_backup") or before)
+    except OSError:
+        pass
     return target
+
+
+CLOCKS = r"Control Panel\TimeDate\AdditionalClocks"
+
+
+def _clock_slot(root):
+    """Our slot, or the first one the user does not use."""
+    used = privacy_guard.settings().get("zone_clock")
+    if used in ("1", "2"):
+        return used
+    for slot in ("1", "2"):
+        try:
+            with reg.OpenKey(reg.HKEY_CURRENT_USER, root + "\\" + slot) as key:
+                if reg.QueryValueEx(key, "Enable")[0]:
+                    continue
+        except OSError:
+            pass
+        return slot
+    return None
+
+
+def show_own(zone, root=CLOCKS):
+    """A second taskbar clock with the user's own zone, named «Моё время»."""
+    slot = _clock_slot(root)
+    if not slot or not zone:
+        return None
+    with reg.CreateKeyEx(reg.HKEY_CURRENT_USER, root + "\\" + slot, 0, reg.KEY_SET_VALUE) as key:
+        reg.SetValueEx(key, "Enable", 0, reg.REG_DWORD, 1)
+        reg.SetValueEx(key, "DisplayName", 0, reg.REG_SZ, "Моё время")
+        reg.SetValueEx(key, "TzRegKeyName", 0, reg.REG_SZ, zone)
+    privacy_guard.update(zone_clock=slot)
+    return slot
+
+
+def hide_own(root=CLOCKS):
+    slot = privacy_guard.settings().get("zone_clock")
+    if slot not in ("1", "2"):
+        return
+    try:
+        reg.DeleteKey(reg.HKEY_CURRENT_USER, root + "\\" + slot)
+    except OSError:
+        pass
+    privacy_guard.update(zone_clock="")
 
 
 def restore():
@@ -66,6 +117,7 @@ def restore():
         return None
     _tzutil("/s", zone)
     privacy_guard.update(zone_backup="")
+    hide_own()
     return zone
 
 
