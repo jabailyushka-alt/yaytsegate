@@ -160,7 +160,7 @@ class Policy:
         import global_mode
         import neighbors
         import routing_rules
-        self.client = client or clients.active
+        self.client = client or (lambda: clients.active(clients.discover(30.0)))   # VPN apps rarely change
         self.rules = rules or routing_rules.load
         self.bypass = bypass or neighbors.bypass_apps
         self.prepare = prepare or global_mode.prepare
@@ -188,7 +188,7 @@ class Policy:
             except Exception:
                 port = upstream_hint() or settings().get("upstream")
             return port if isinstance(port, int) and self.port_alive(port) else None
-        return self.cached("upstream", 1.0, find)
+        return self.cached("upstream", 2.0, find)
 
     def selected(self):
         def read():
