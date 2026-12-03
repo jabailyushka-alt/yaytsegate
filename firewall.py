@@ -34,7 +34,7 @@ def sync_script():
         f"$group={integration.literal(GROUP)}; $file={integration.literal(WANTED)}; "
         f"$result={integration.literal(RESULT)}; "
         "try { "
-        "$list=@(); if(Test-Path -LiteralPath $file){ $list=@(Get-Content -Raw -LiteralPath $file | ConvertFrom-Json) }; "
+        "$list=@(); if(Test-Path -LiteralPath $file){ $list=@((Get-Content -Raw -LiteralPath $file | ConvertFrom-Json) | ForEach-Object { $_ }) }; "
         "Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
         "$n=0; foreach($p in $list){ "
         " if(($p -is [string]) -and ($p -match '^[A-Za-z]:\\\\[^*?\"<>|]+\\.exe$')){ "

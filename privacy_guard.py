@@ -397,6 +397,16 @@ def private_applied(root=POLICIES):
             for option in browser_roles.OPTION_KEYS if browser_roles.supports(name, option)}
 
 
+def reconcile(root=POLICIES, allow_prompt=False):
+    """Bring the browser policies in line with the saved choices (after the helper is installed or updated)."""
+    if root == POLICIES:
+        return _routed(lambda mirror: reconcile(mirror), allow_prompt)
+    data = settings()
+    apply_level("guard", root) if data["browser_guard"] else remove_level("guard", root)
+    apply_level("strict", root) if data["browser_strict"] else remove_level("strict", root)
+    sync_private(root)
+
+
 def set_roles(root=POLICIES, **changes):
     """private_browser, daily_browser (browser names) and private_options {option: bool}."""
     if root == POLICIES:

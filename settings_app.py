@@ -2580,8 +2580,15 @@ class Window(Frameless, QWidget):
         self.admin_offered = True
         import firewall
 
+        def reconcile():
+            run_task(self, privacy_guard.reconcile,
+                     lambda _r, failure: diagnostics.log("policies", f"reconcile: {failure}") if failure else None)
+
         def checked(state, error):
-            if error or state == "ok" or not self.isVisible():
+            if error or not self.isVisible():
+                return
+            if state == "ok":
+                reconcile()   # choices saved while the helper could not write them
                 return
             if not confirm(self, tr("Права администратора", "Administrator rights"),
                            tr("Разрешить Яйцегейту настраивать браузеры и брандмауэр?",
@@ -2592,9 +2599,13 @@ class Window(Frameless, QWidget):
                               "installs a small helper; Windows asks once. Press “Yes”."),
                            action=tr("Разрешить", "Allow")):
                 return
-            run_task(self, firewall.install_helper,
-                     lambda _r, failure: alert(self, product.NAME, str(failure)) if failure else
-                     self.footer.setText(tr("Готово: помощник установлен.", "Done: the helper is installed.")))
+            def installed(_r, failure):
+                if failure:
+                    alert(self, product.NAME, str(failure))
+                    return
+                self.footer.setText(tr("Готово: помощник установлен.", "Done: the helper is installed."))
+                reconcile()
+            run_task(self, firewall.install_helper, installed)
         run_task(self, firewall.helper_state, checked)
 
     def start_guide(self, resume=False):

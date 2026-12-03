@@ -156,7 +156,8 @@ def options():
 
 
 OPTION_KEYS = ("always_private", "no_saving", "no_account", "https_only", "less_tracking", "fingerprint")
-DEFAULT_OPTIONS = {key: True for key in OPTION_KEYS}
+# Incognito-only and "remember nothing" (history, cookies, passwords) are off unless the user turns them on.
+DEFAULT_OPTIONS = {key: key not in ("always_private", "no_saving") for key in OPTION_KEYS}
 
 
 def assign(tier, name, exe=None):

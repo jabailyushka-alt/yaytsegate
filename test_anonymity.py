@@ -94,6 +94,9 @@ class PrivateBrowserPolicyTest(unittest.TestCase):
             privacy_guard.update(browser_guard=True)
             privacy_guard.apply_guard(ROOT)
             privacy_guard.set_roles(ROOT, private_browser="Brave")
+            self.assertIsNone(privacy_guard._read(ROOT + r"\BraveSoftware\Brave", "IncognitoModeAvailability"))  # off by default
+            self.assertIsNone(privacy_guard._read(ROOT + r"\BraveSoftware\Brave", "SavingBrowserHistoryDisabled"))
+            privacy_guard.set_roles(ROOT, private_options={"always_private": True})
             applied = privacy_guard.private_applied(ROOT)
             self.assertTrue(applied["always_private"] and applied["no_account"])
             self.assertTrue(applied["fingerprint"])

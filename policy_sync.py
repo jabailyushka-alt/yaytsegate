@@ -112,6 +112,10 @@ def apply(ops, allow_prompt=True):
     diagnostics.log("policies", result[:300])
     if not result.startswith("ok"):
         raise OSError(result.removeprefix("error ").strip())
+    done = int(result.split()[1]) if len(result.split()) > 1 and result.split()[1].isdigit() else 0
+    if done < len(ops):
+        raise OSError(tr(f"Помощник применил {done} из {len(ops)} настроек браузеров. Отправь отчёт из «Диагностики».",
+                         f"The helper applied {done} of {len(ops)} browser settings. Send the report from Diagnostics."))
     return len(ops)
 
 
@@ -134,14 +138,14 @@ def script():
         f"$ops={integration.literal(OPS)}; $res={integration.literal(RESULT)}; "
         "if(Test-Path -LiteralPath $ops){ try { "
         f"$allowed=@({allowed}); $base='HKCU:\\Software\\Policies\\'; $touched=@{{}}; "
-        "foreach($o in @(Get-Content -Raw -LiteralPath $ops | ConvertFrom-Json)){ "
-        " if($allowed -notcontains $o.p){ continue }; $k=$base+$o.p; $touched[$k]=1; "
+        "$n=0; foreach($o in @((Get-Content -Raw -LiteralPath $ops | ConvertFrom-Json) | ForEach-Object { $_ })){ "
+        " if($allowed -notcontains $o.p){ continue }; $k=$base+$o.p; $touched[$k]=1; $n++; "
         " if($null -eq $o.v){ Remove-ItemProperty -LiteralPath $k -Name $o.n -ErrorAction SilentlyContinue } "
         " else { if(-not (Test-Path -LiteralPath $k)){ New-Item -Path $k -Force | Out-Null }; "
         "  $v=$o.v; if($o.t -eq 'MultiString'){ $v=[string[]]@($o.v) } elseif($o.t -eq 'DWord'){ $v=[int]$o.v }; "
         "  New-ItemProperty -LiteralPath $k -Name $o.n -PropertyType $o.t -Value $v -Force | Out-Null } }; "
         "foreach($k in $touched.Keys){ $i=Get-Item -LiteralPath $k -ErrorAction SilentlyContinue; "
         " if($i -and $i.ValueCount -eq 0 -and $i.SubKeyCount -eq 0){ Remove-Item -LiteralPath $k } }; "
-        "Remove-Item -LiteralPath $ops; Set-Content -LiteralPath $res -Value 'ok' -Encoding UTF8 "
+        "Remove-Item -LiteralPath $ops; Set-Content -LiteralPath $res -Value ('ok '+$n) -Encoding UTF8 "
         "} catch { Set-Content -LiteralPath $res -Value ('error '+$_.Exception.Message) -Encoding UTF8 } }; "
     )
