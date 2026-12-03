@@ -21,13 +21,34 @@ def freeze(name, script, dist, *arguments):
     )
 
 
+def version_file(description):
+    """Version details Windows shows in Task Manager (the "Description" column) and in file properties."""
+    numbers = tuple(int(part) for part in product.VERSION.split(".")) + (0,) * (4 - len(product.VERSION.split(".")))
+    text = f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1,
+                    subtype=0x0, date=(0, 0)),
+  kids=[StringFileInfo([StringTable('041904B0', [
+      StringStruct('CompanyName', 'Yaytsa Cloud'),
+      StringStruct('FileDescription', {description!r}),
+      StringStruct('FileVersion', {product.VERSION!r}),
+      StringStruct('ProductName', {product.NAME!r}),
+      StringStruct('ProductVersion', {product.VERSION!r})])]),
+    VarFileInfo([VarStruct('Translation', [0x0419, 1200])])])
+"""
+    target = BUILD / ("version-" + str(abs(hash(description))) + ".txt")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return str(target)
+
+
 def main():
     if sys.platform != "win32":
         raise SystemExit("The Windows installer must be built on Windows.")
     package = BUILD / "app"
     freeze(product.APP_ID, "settings_app.py", package,
            "--add-data", str(ROOT / "checked.png") + ":.",
-           "--add-data", str(ROOT / "assets") + ":assets")
+           "--add-data", str(ROOT / "assets") + ":assets",
+           "--version-file", version_file(product.NAME))
     payload = BUILD / "payload.zip"
     files = package / product.APP_ID
     with ZipFile(payload, "w", compression=ZIP_DEFLATED, compresslevel=6) as archive:
@@ -35,7 +56,7 @@ def main():
             if file.is_file():
                 archive.write(file, file.relative_to(files).as_posix())
     freeze(Path(product.INSTALLER).stem, "setup_launcher.py", DIST,
-           "--onefile", "--add-data", str(payload) + ":.", "--add-data", str(ROOT / "assets" / "logo.png") + ":assets")
+           "--onefile", "--version-file", version_file(product.NAME + " — установка"), "--add-data", str(payload) + ":.", "--add-data", str(ROOT / "assets" / "logo.png") + ":assets")
     print(DIST / product.INSTALLER)
 
 

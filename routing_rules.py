@@ -28,6 +28,7 @@ class Rule:
     isolated: bool = False      # open the site in its own browser profile
     keep_server: bool = False   # with "any ticked server": stay on the first one picked (sites with accounts)
     private_only: bool = False  # the site may open only in the private browser
+    parent: str | None = None   # an app: the site rule it belongs to (shown under that site)
 
 
 CACHE_PERIODS = (0, 1, 3, 7, 30)
@@ -66,7 +67,7 @@ def executable(value, *, must_exist=True):
 
 
 def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True, browser=None, clean_before=False,
-              cache_days=0, isolated=False, keep_server=False, private_only=False):
+              cache_days=0, isolated=False, keep_server=False, private_only=False, parent=None):
     if kind == "site":
         target = website(target)
     elif kind == "app":
@@ -83,7 +84,8 @@ def make_rule(kind, name, target, profile=None, id=None, *, must_exist=True, bro
         clean_before, cache_days, isolated, private_only = False, 0, False, False
     cache_days = cache_days if isinstance(cache_days, int) and cache_days in CACHE_PERIODS else 0
     return Rule(rule_id, kind, name.strip() or fallback, target, profile or None, browser, bool(clean_before),
-                cache_days, isolated is True, keep_server is True, private_only is True)
+                cache_days, isolated is True, keep_server is True, private_only is True,
+                parent if kind == "app" and isinstance(parent, str) and re.fullmatch(r"[a-z0-9-]{1,64}", parent) else None)
 
 
 def load():
@@ -95,7 +97,7 @@ def load():
     return [make_rule(item["kind"], item["name"], item["target"], item.get("profile"), item["id"],
                       must_exist=False, browser=item.get("browser"), clean_before=item.get("clean_before") is True,
                       cache_days=item.get("cache_days", 0), isolated=item.get("isolated") is True,
-                      keep_server=item.get("keep_server") is True,
+                      keep_server=item.get("keep_server") is True, parent=item.get("parent"),
                       private_only=item.get("private_only") is True) for item in data]
 
 
@@ -132,3 +134,17 @@ def processes(rules):
             except (psutil.Error, OSError):
                 continue
     return found
+
+
+def site_of(app, sites):
+    """The site rule an app belongs to: the one it was added with, else a site named like the program
+    (Discord.exe and discord.com, Telegram and telegram.org)."""
+    by_id = {site.id: site for site in sites}
+    if app.parent in by_id:
+        return by_id[app.parent]
+    words = {Path(app.target).stem.casefold(), app.name.casefold()}
+    for site in sites:
+        label = site_domain(site.target).split(".")[0]
+        if len(label) >= 4 and any(label in word for word in words):
+            return site
+    return None

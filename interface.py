@@ -108,6 +108,10 @@ QFrame#card { background: %(callout)s; border-radius: 10px; }
 QFrame#tile { background: %(callout)s; border-radius: 10px; }
 QFrame#tile:hover { background: %(hover)s; }
 QFrame#tourBubble { background: %(dialog)s; border: 1px solid %(border)s; border-radius: 12px; }
+QFrame#finderPanel { background: %(dialog)s; border: 1px solid %(border)s; border-radius: 10px; }
+QPushButton#finderRow { background: transparent; border: none; border-radius: 6px; text-align: left; padding: 0; }
+QPushButton#finderRow:hover { background: %(hover)s; }
+QPushButton#finderRow[current="true"] { background: %(hover)s; }
 QPlainTextEdit { background: %(input)s; border: 1px solid %(border)s; border-radius: 8px; padding: 6px 8px; }
 QPlainTextEdit:focus { border: 1px solid %(focus)s; }
 QFrame#row { background: transparent; border: none; border-radius: 8px; }

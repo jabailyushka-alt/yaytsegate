@@ -17,7 +17,7 @@ from PySide6.QtCore import QEasingCurve, QEvent, QFileInfo, QPoint, QLockFile, Q
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QCompleter, QFileDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QFileDialog, QPlainTextEdit, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSystemTrayIcon, QVBoxLayout, QWidget,
@@ -332,17 +332,21 @@ def cache_period(days):
 class RuleRow(QFrame):
     """A site or app in the rules list: logo, name and its settings in one quiet line; click opens its card."""
 
-    def __init__(self, rule, picture, details, open_card, launch):
+    def __init__(self, rule, picture, details, open_card, launch, nested=False):
         super().__init__(objectName="row")
         self.open_card = open_card
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(px(56))
+        self.setMinimumHeight(px(44 if nested else 56))
         self.setToolTip(rule.target)
         line = QHBoxLayout(self)
-        line.setContentsMargins(px(10), px(6), px(6), px(6))
-        line.setSpacing(px(14))
+        line.setContentsMargins(px(34) if nested else px(10), px(4 if nested else 6), px(6), px(4 if nested else 6))
+        line.setSpacing(px(12 if nested else 14))
+        if nested:   # a small "└" joins the app to its site above
+            joint = QLabel("└")
+            joint.setObjectName("desc")
+            line.insertWidget(0, joint)
         logo = QLabel()
-        logo.setFixedSize(px(30), px(30))
+        logo.setFixedSize(px(24 if nested else 30), px(24 if nested else 30))
         logo.setPixmap(picture)
         line.addWidget(logo)
         text = QVBoxLayout()
@@ -439,14 +443,8 @@ class Window(Frameless, QWidget):
         group = QButtonGroup(self.content)
         self.finder = SearchField(tr("Найти настройку", "Find a setting"))
         self.finder.setMinimumHeight(px(30))
-        self.finder_index = {}
-        completer = QCompleter([], self.finder)
-        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        completer.activated.connect(self.jump_to_setting)
-        self.finder.setCompleter(completer)
-        self.finder.textEdited.connect(lambda _text: self.index_settings())
-        self.finder.returnPressed.connect(lambda: self.jump_to_setting(self.finder.text()))
+        self.finder_panel = None
+        self.finder.textEdited.connect(self.find_setting)
         side.addWidget(self.finder)
         side.addSpacing(px(6))
         for index, (symbol, ru, en) in enumerate(NAV):
@@ -610,24 +608,17 @@ class Window(Frameless, QWidget):
         apply_theme(QApplication.instance())
         self.build()
 
-    def index_settings(self):
-        """Titles of every setting and section, collected once, for the search field."""
-        if self.finder_index:
-            return
-        for page_index in range(self.pages.count()):
-            for item in self.pages.widget(page_index).findChildren(QLabel):
-                text = " ".join(item.text().split())
-                if text and item.objectName() in ("setLabel", "section") and len(text) < 70 and "<" not in text:
-                    self.finder_index.setdefault(text, (page_index, item))
-        self.finder.completer().model().setStringList(sorted(self.finder_index))
+    def find_setting(self, text):
+        """Notion-style quick find: a card of matching settings under the search field."""
+        import finder
+        if self.finder_panel is None or self.finder_panel.field is not self.finder:
+            if self.finder_panel is not None:
+                self.finder_panel.deleteLater()
+            self.finder_panel = finder.Finder(self, self.finder, self.pages,
+                                              [tr(ru, en) for _symbol, ru, en in NAV], self.jump_to_setting)
+        self.finder_panel.search(text)
 
-    def jump_to_setting(self, text):
-        self.index_settings()
-        found = self.finder_index.get(text) or next(
-            (value for key, value in self.finder_index.items() if text and text.casefold() in key.casefold()), None)
-        if not found:
-            return
-        page_index, item = found
+    def jump_to_setting(self, page_index, item):
         self.select_page(page_index)
         parent = item.parentWidget()
         while parent is not None and not isinstance(parent, QScrollArea):
@@ -1535,19 +1526,40 @@ class Window(Frameless, QWidget):
             if item.widget():
                 item.widget().hide()
                 item.widget().deleteLater()
+        sites = [rule for rule in self.rules if rule.kind == "site"]
+        children, alone = {}, []
         for rule in self.rules:
+            if rule.kind == "app":
+                site = routing_rules.site_of(rule, sites)
+                (children.setdefault(site.id, []) if site else alone).append(rule)
+        ordered = []
+        for site in sites:
+            ordered.append((site, False))
+            ordered += [(app, True) for app in children.get(site.id, [])]
+        if alone:
+            ordered.append((tr("Приложения", "Apps"), False))
+            ordered += [(app, False) for app in alone]
+        if sites:
+            self.rule_rows.addWidget(label(tr("Сайты", "Sites"), "section"))
+        for rule, nested in ordered:
+            if isinstance(rule, str):
+                heading = label(rule, "section")
+                heading.setContentsMargins(0, px(14), 0, 0)
+                self.rule_rows.addWidget(heading)
+                continue
             route = (names.get(rule.profile, tr("сервер недоступен", "server unavailable")) if rule.profile
                      else tr("любой отмеченный сервер", "any ticked server"))
-            details = [route]
+            details = [tr("приложение этого сайта", "this site's app")] if nested else []
+            details.append(route)
             if rule.browser:
                 details.append(browser_title(rule.browser))
             if rule.clean_before:
                 details.append(tr("чистые cookies", "fresh cookies"))
             if rule.cache_days:
                 details.append(cache_period(rule.cache_days).lower())
-            self.rule_rows.addWidget(RuleRow(rule, self.rule_pixmap(rule, px(30)), " · ".join(details),
+            self.rule_rows.addWidget(RuleRow(rule, self.rule_pixmap(rule, px(24 if nested else 30)), " · ".join(details),
                                              lambda rule=rule: self.configure_rule(rule.kind, rule),
-                                             lambda rule=rule: launch_rule(rule.id)))
+                                             lambda rule=rule: launch_rule(rule.id), nested=nested))
         if not self.rules:
             hint = wrapped(tr("Пока пусто. Добавь сайт, например youtube.com, — он будет открываться через "
                               "выбранный сервер.", "Empty for now. Add a site such as youtube.com and it will "
@@ -2009,6 +2021,8 @@ class Window(Frameless, QWidget):
         def store_rule():
             title = name.text().strip() or state.get("title", "")
             extra = {"keep_server": keep.isChecked()}
+            if kind == "app" and existing:
+                extra["parent"] = existing.parent
             if kind == "site":
                 extra |= {"browser": browser.current(), "clean_before": bool(fresh and fresh.isChecked()),
                           "cache_days": period.currentData() if period else 0, "isolated": isolated.isChecked(),
@@ -2023,7 +2037,8 @@ class Window(Frameless, QWidget):
             for box in app_boxes:
                 if box.isChecked():
                     try:
-                        updated.append(routing_rules.make_rule("app", box.text(), box.exe, profile.current()))
+                        updated.append(routing_rules.make_rule("app", box.text(), box.exe, profile.current(),
+                                                               parent=rule.id))
                     except (ValueError, OSError):
                         continue
             if not self.persist_rules(updated):
@@ -2773,6 +2788,54 @@ class Window(Frameless, QWidget):
             self.show_leaks(items)
         run_task(self, work, done)
 
+    def zone_choice(self, iana, dot, text):
+        """Two plain ways to fix a time zone mismatch, right under it."""
+        import clock
+        line = QHBoxLayout()
+        line.setContentsMargins(px(22), 0, 0, 0)
+        line.setSpacing(px(6))
+        browser = QPushButton(tr("Подменять только в браузере", "Only inside the browser"), objectName="quiet")
+        system = QPushButton(tr("Поменять часы Windows", "Change the Windows clock"), objectName="quiet")
+        browser.setToolTip(tr("Сайты из гейта откроются с поясом страны VPN в Chrome, Edge или Brave. "
+                              "Часы на компьютере останутся твоими.",
+                              "Gate sites open with the VPN country's zone in Chrome, Edge or Brave. "
+                              "Your computer's clock stays yours."))
+        system.setToolTip(tr("Все программы увидят пояс страны VPN. Вернуть свой — одной кнопкой здесь же.",
+                             "Every app sees the VPN country's zone. One button here brings yours back."))
+
+        def done(message):
+            dot.setStyleSheet(f"color: {C['green']}; font-size: 12px;")
+            note = wrapped(message, "desc")
+            note.setStyleSheet(f"color: {C['green']};")
+            text.addWidget(note)
+            browser.hide()
+            system.hide()
+
+        def in_browser():
+            privacy_guard.update(zone_mode="browser")
+            done(tr("Готово: сайты из гейта получат пояс страны VPN в браузере, часы Windows не тронуты.",
+                    "Done: gate sites get the VPN country's zone in the browser, the Windows clock is untouched."))
+
+        def in_windows():
+            try:
+                zone = clock.match(iana)
+            except (OSError, subprocess.SubprocessError) as error:
+                alert(self, tr("Часовой пояс", "Time zone"), str(error))
+                return
+            privacy_guard.update(zone_mode="windows")
+            done(tr(f"Готово: часы Windows в поясе {zone}. Твоё время видно в часах «Моё время» у часов в углу.",
+                    f"Done: Windows uses {zone}. Your own time is in the “Моё время” clock by the taskbar clock."))
+
+        browser.clicked.connect(in_browser)
+        system.clicked.connect(in_windows)
+        if privacy_guard.settings().get("zone_mode") == "browser":
+            done(tr("Подменяется в браузере: сайты из гейта видят пояс страны VPN.",
+                    "Replaced inside the browser: gate sites see the VPN country's zone."))
+        line.addWidget(browser)
+        line.addWidget(system)
+        line.addStretch()
+        return line
+
     def show_leaks(self, items):
         holder = QWidget()
         column = QVBoxLayout(holder)
@@ -2793,14 +2856,16 @@ class Window(Frameless, QWidget):
                 text.addWidget(wrapped(detail, "desc"))
             row.addLayout(text, 1)
             column.addLayout(row)
-            if fix:
+            if fix and fix.startswith("zone:"):
+                column.addLayout(self.zone_choice(fix[5:], dot, text))
+            elif fix:
                 fixes.add(fix)
-        bad = sum(state != "ok" for state, *_ in items)
+        zone_handled = privacy_guard.settings().get("zone_mode") == "browser"
+        bad = sum(state != "ok" and not (zone_handled and str(fix).startswith("zone:")) for state, _t, _d, fix in items)
         headline = (tr("Утечек не найдено", "No leaks found") if not bad else
                     tr(f"Есть что улучшить: {bad}", f"Things to improve: {bad}"))
         strict_off = not (self.data.get("strict") or {}).get("enabled")
         fixable = [fix for fix in ("guard", "windows") if fix in fixes]
-        fixable += [fix for fix in fixes if fix.startswith("zone:")]
         if "strict" in fixes and strict_off:
             fixable.append("strict")
         import clock
@@ -2884,14 +2949,35 @@ class Window(Frameless, QWidget):
         def finished(report, error):
             self.diagnose.setEnabled(True)
             text = report or str(error)
+            preview = QPlainTextEdit(text)
+            preview.setReadOnly(True)
+            preview.setMinimumHeight(px(180))
+            preview.setMaximumHeight(px(260))
             choice = show_dialog(self, tr("Диагностика", "Diagnostics"), tr("Отчёт для разработчика", "Report for the developer"),
-                                 tr("Если что-то не работает, отправь этот отчёт разработчику. Имя, адреса, "
-                                    "почта и ключи серверов в нём скрыты.",
-                                    "If something doesn't work, send this report to the developer. Your name, "
-                                    "addresses, e-mail and server keys are hidden in it."),
-                                 actions=(("close", tr("Закрыть", "Close")), ("save", tr("Сохранить файл", "Save file")),
-                                          ("copy", tr("Скопировать", "Copy"))), default="copy")
-            if choice == "copy":
+                                 tr("Если что-то не работает, отправь отчёт разработчику кнопкой или скопируй текст "
+                                    "сам. Имя, адреса, почта и ключи серверов в нём скрыты — ниже видно всё, что "
+                                    "уйдёт.",
+                                    "If something doesn't work, send the report to the developer with the button or "
+                                    "copy the text yourself. Your name, addresses, e-mail and server keys are hidden; "
+                                    "everything that will be sent is shown below."),
+                                 extra=preview,
+                                 actions=(("save", tr("Сохранить файл", "Save file")), ("copy", tr("Скопировать", "Copy")),
+                                          ("send", tr("Отправить разработчику", "Send to the developer"))),
+                                 default="send")
+            if choice == "send":
+                import report_upload
+
+                def sent(number, failure):
+                    if failure:
+                        alert(self, tr("Отчёт", "Report"), tr(
+                            f"Не получилось отправить: {failure}. Скопируй отчёт и пришли его любым способом.",
+                            f"Could not send it: {failure}. Copy the report and send it any way you like."))
+                    else:
+                        show_dialog(self, tr("Отчёт", "Report"), tr("Отчёт отправлен", "The report is sent"),
+                                    tr(f"Номер отчёта: {number}. Назови его, если будешь писать разработчику.",
+                                       f"Report number: {number}. Mention it if you write to the developer."))
+                run_task(self, lambda: report_upload.send(text), sent)
+            elif choice == "copy":
                 QApplication.clipboard().setText(text)
                 self.footer.setText(tr("Отчёт скопирован.", "The report is copied."))
             elif choice == "save":

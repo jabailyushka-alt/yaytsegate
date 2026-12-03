@@ -98,7 +98,7 @@ def run(port, selected=None, *, strict=False, firewall=False):
                              "A site can notice that the computer's clock does not match the VPN country. For important "
                              "sites open them through Yaytsegate: in Chrome, Edge, Brave and other Chromium browsers it gives the site "
                              "the VPN country's zone while Windows keeps yours. Firefox in an own profile shows sites UTC."),
-                          None))
+                          "zone:" + info["zone"] if info.get("zone") else None))
         else:
             items.append(("ok", tr("Часовой пояс совпадает со страной VPN", "The time zone matches the VPN country"),
                           "", None))
