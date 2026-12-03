@@ -141,7 +141,7 @@ def verify_worker(exe):
         try:
             snapshot = runtime.read_json(runtime.STATUS)
             if (snapshot.get("mode") == "global" and 0 <= time.time() - snapshot["time"] < 4 and
-                    process_details(snapshot["pid"])[0] == exe.resolve()):
+                    process_details(snapshot["pid"])[0] in (exe.resolve(), exe.resolve().with_name("yaytsegate-core.exe"))):
                 return
         except (OSError, TypeError, ValueError, KeyError, Closed):
             pass

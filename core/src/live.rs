@@ -19,10 +19,18 @@ pub fn old_exe() -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// A command for the old exe (in development YG_OLD_SCRIPT is put first: python + settings_app.py).
+pub fn old_command() -> Option<Command> {
+    let mut command = Command::new(old_exe()?);
+    if let Some(script) = std::env::var_os("YG_OLD_SCRIPT") {
+        command.arg(script);
+    }
+    Some(command)
+}
+
 /// Run the old exe with arguments; its answer is the first line it writes. Err holds what it said.
 pub fn ask_old(args: &[&str], limit: Duration) -> Result<String, String> {
-    let exe = old_exe().ok_or("Yaytsegate.exe not found")?;
-    let mut command = Command::new(exe);
+    let mut command = old_command().ok_or("Yaytsegate.exe not found")?;
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(NO_WINDOW);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let started = Instant::now();

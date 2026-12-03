@@ -41,6 +41,18 @@ def version_file(description):
     return str(target)
 
 
+def build_core(destination):
+    """yaytsegate-core.exe (Rust, see docs/REWRITE.md), put next to Yaytsegate.exe."""
+    import os
+    import shutil
+    dev = Path("D:/dev")
+    env = dict(os.environ, RUSTUP_HOME=str(dev / "rustup"), CARGO_HOME=str(dev / "cargo"),
+               CARGO_TARGET_DIR=str(dev / "target"), YG_VERSION=product.VERSION)
+    env["PATH"] = os.pathsep.join([str(dev / "cargo" / "bin"), str(dev / "llvm-mingw" / "bin"), env.get("PATH", "")])
+    subprocess.run([str(dev / "cargo" / "bin" / "cargo.exe"), "build", "--release", "--bin", "yaytsegate-core"], cwd=ROOT / "core", env=env, check=True)
+    shutil.copy2(Path(env["CARGO_TARGET_DIR"]) / "release" / "yaytsegate-core.exe", destination / "yaytsegate-core.exe")
+
+
 def main():
     if sys.platform != "win32":
         raise SystemExit("The Windows installer must be built on Windows.")
@@ -51,6 +63,7 @@ def main():
            "--version-file", version_file(product.NAME))
     payload = BUILD / "payload.zip"
     files = package / product.APP_ID
+    build_core(files)
     with ZipFile(payload, "w", compression=ZIP_DEFLATED, compresslevel=6) as archive:
         for file in sorted(files.rglob("*")):
             if file.is_file():

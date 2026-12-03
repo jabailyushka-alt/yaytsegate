@@ -25,6 +25,12 @@ fn main() {
     let policy = Arc::new(policy::Policy::new(data.clone(), live::v2rayn(&data)));
     let keeper = keeper::Keeper::new(data.clone(), policy.clone(), keeper::Registry::system(data.clone()),
                                      runtime.handle().clone());
+    let tray = ygcore::tray::start(data.clone());
+    {
+        let (data, policy) = (data.clone(), policy.clone());
+        std::thread::Builder::new().name("chores".into())
+            .spawn(move || ygcore::chores::run(data, policy, tray)).expect("chores thread");
+    }
     let mut worker = worker::Worker::new(data, policy, Some(keeper), "v2rayN");
     let fronts = worker::foreground::watch();
     let mut front = Some(worker::foreground::current());

@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Яйцегейт: фоновое ядро (строгий режим, правила, трей)"
 
+build = "build.rs"
+
 [[bin]]
 name = "yaytsegate-core"
 path = "src/main.rs"
