@@ -205,8 +205,7 @@ class Snapshot(QThread):
                 self.findings_at = time.monotonic()
                 servers = data.get("servers") or []
                 self.findings = protection_status.vpn_findings(client, servers)
-                self.kinds = protection_status.ip_kinds(servers) if servers else {}
-            data["findings"], data["kinds"] = getattr(self, "findings", []), getattr(self, "kinds", {})
+            data["findings"] = getattr(self, "findings", [])
         except Exception as error:
             diagnostics.log_error("overview", error)
         return data
@@ -997,7 +996,7 @@ class Window(Frameless, QWidget):
             self.show_router()
             if data.get("health") is not None:
                 self.overview.show_items(data["health"])
-                self.overview.show_findings(data.get("findings") or [], data.get("kinds") or {})
+                self.overview.show_findings(data.get("findings") or [])
                 self.offer_protection(data["health"])
         finally:
             self.updating = False
@@ -2498,7 +2497,40 @@ class Window(Frameless, QWidget):
         elif key == "windows":
             self.windows_toggle.setChecked(True)
             self.toggle_windows_privacy(True)
+        elif key == "dns":
+            self.choose_dns()
         self.snapshot.refresh()
+
+    def choose_dns(self):
+        import v2rayn_dns
+        client = self.data.get("client")
+        exe = getattr(getattr(client, "info", None), "exe", None)
+        if not exe:
+            alert(self, "DNS", tr("Не нашёл v2rayN.", "v2rayN was not found."))
+            return
+        picker = Select()
+        for value, name in v2rayn_dns.CHOICES:
+            picker.addItem(name, value)
+        choice = show_dialog(self, "DNS", tr("Какой DNS поставить в v2rayN?", "Which DNS should v2rayN use?"), tr(
+            "Через него v2rayN узнаёт адреса сайтов, которые открываются без VPN. v2rayN перезапустится на пару "
+            "секунд, его окно не появится. Старые настройки сохранятся рядом в файле .yg-backup.",
+            "v2rayN uses it to look up sites that open without the VPN. v2rayN restarts for a couple of seconds "
+            "without showing its window. The old settings are kept next to it in a .yg-backup file."),
+            extra=picker, actions=(("cancel", tr("Отмена", "Cancel")), ("set", tr("Поставить", "Set"))),
+            default="set")
+        if choice != "set":
+            return
+        server = picker.currentData()
+
+        def done(_result, error):
+            if error:
+                alert(self, "DNS", str(error))
+            else:
+                self.footer.setText(tr(f"DNS v2rayN: {server}.", f"v2rayN DNS: {server}."))
+            self.findings_at = -999
+            clients.invalidate()
+            self.snapshot.refresh()
+        run_task(self, lambda: v2rayn_dns.set_direct(exe, server), done)
 
     def find_vpn_folder(self):
         folder = QFileDialog.getExistingDirectory(self, tr("Папка v2rayN", "v2rayN folder"), str(Path.home()))

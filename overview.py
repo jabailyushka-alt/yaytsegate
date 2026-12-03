@@ -181,17 +181,7 @@ class Overview(QWidget):
             self.sub.setText(tr(f"Включено {good} из {total}. Каждая плитка включается одной кнопкой.",
                                 f"{good} of {total} on. Each tile turns on with one button."))
 
-    def show_findings(self, findings, kinds):
-        changing = sum(1 for kind in kinds.values() if kind == "changing")
-        fixed = sum(1 for kind in kinds.values() if kind == "fixed")
-        if kinds:
-            findings = list(findings) + [("info", tr(f"IP серверов: {fixed} постоянных, {changing} меняющихся",
-                                                     f"Server IPs: {fixed} fixed, {changing} changing"),
-                                          tr("С постоянным IP сайт видит одного и того же «тебя»; с меняющимся — "
-                                             "каждый раз нового. Для аккаунтов лучше постоянный, для анонимности — "
-                                             "меняющийся.",
-                                             "With a fixed IP a site sees the same “you”; with a changing one, a new "
-                                             "one each time. Fixed suits accounts, changing suits anonymity."))]
+    def show_findings(self, findings, _kinds=None):
         signature = tuple(findings)
         if signature == self.finding_signature:
             return
@@ -200,7 +190,7 @@ class Overview(QWidget):
             item = self.findings.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        for state, title, note in findings:
+        for state, title, note, *rest in findings:
             frame = QFrame(objectName="finding")
             row = QHBoxLayout(frame)
             row.setContentsMargins(px(2), px(6), px(2), px(6))
@@ -215,8 +205,13 @@ class Overview(QWidget):
             if note:
                 text.addWidget(wrapped(note, "desc"))
             row.addLayout(text, 1)
+            if rest and rest[0] == "dns":
+                button = QPushButton(tr("Поставить надёжный DNS", "Set a trusted DNS"), objectName="quiet")
+                button.setCursor(Qt.CursorShape.PointingHandCursor)
+                button.clicked.connect(lambda: self.fix.emit("dns"))
+                row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
             self.findings.addWidget(frame)
-        self.search.setVisible(any(state == "warn" and tr("Слабые", "Weak") in title for state, title, _ in findings))
+        self.search.setVisible(any(state == "warn" and tr("Слабые", "Weak") in title for state, title, *_ in findings))
 
 
 class Meter(QWidget):

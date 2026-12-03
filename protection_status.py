@@ -94,10 +94,10 @@ def vpn_findings(client, servers):
     remote = str(dns.get("RemoteDNS") or "").strip()
     if direct in CHINESE_DNS or str(dns.get("BootstrapDNS") or "") in CHINESE_DNS:
         findings.append((WARN, tr("DNS по умолчанию из Китая", "Default DNS from China"),
-                         tr(f"v2rayN спрашивает адреса прямых сайтов у {direct}. Поставь в настройках DNS v2rayN "
-                            "«1.1.1.1» или «9.9.9.9».",
-                            f"v2rayN asks {direct} for direct sites' addresses. Set “1.1.1.1” or “9.9.9.9” in "
-                            "v2rayN's DNS settings.")))
+                         tr(f"v2rayN спрашивает адреса прямых сайтов у {direct}. Кнопка справа поставит "
+                            "надёжный DNS сама.",
+                            f"v2rayN asks {direct} for direct sites' addresses. The button on the right sets a "
+                            "trusted DNS."), "dns"))
     if remote.startswith(("https://", "tls://", "quic://")):
         findings.append((ON, tr("Зашифрованный DNS через VPN", "Encrypted DNS through the VPN"), ""))
     inbound = (settings.get("Inbound") or [{}])

@@ -213,6 +213,25 @@ class ToolsTest(unittest.TestCase):
         same, none = privacy_tools.scrub("заказ 1234 5678 9012 3456")   # not a valid card number
         self.assertEqual(none, {})
 
+    def test_v2rayn_dns_is_set_and_backed_up(self):
+        import v2rayn_dns
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            exe = root / "yg-fake-v2rayn-test.exe"   # a name no real process has: nothing gets stopped
+            exe.write_bytes(b"")
+            (root / "guiConfigs").mkdir()
+            (root / "guiConfigs" / "guiNDB.db").write_bytes(b"")
+            config = root / "guiConfigs" / "guiNConfig.json"
+            config.write_text(json.dumps({"SimpleDNSItem": {"DirectDNS": "119.29.29.29", "RemoteDNS": "x"},
+                                          "Other": 1}), encoding="utf-8")
+            v2rayn_dns.set_direct(exe, "1.1.1.1")
+            data = json.loads(config.read_text(encoding="utf-8"))
+            self.assertEqual(data["SimpleDNSItem"], {"DirectDNS": "1.1.1.1", "RemoteDNS": "x"})
+            self.assertEqual(data["Other"], 1)
+            self.assertTrue((root / "guiConfigs" / "guiNConfig.json.yg-backup").exists())
+            with self.assertRaises(ValueError):
+                v2rayn_dns.set_direct(exe, "6.6.6.6")
+
     def test_zone_mapping(self):
         import clock
         self.assertEqual(clock.windows_zone("Europe/Berlin"), "W. Europe Standard Time")
