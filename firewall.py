@@ -37,7 +37,7 @@ def sync_script():
         "$list=@(); if(Test-Path -LiteralPath $file){ $list=@(Get-Content -Raw -LiteralPath $file | ConvertFrom-Json) }; "
         "Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
         "$n=0; foreach($p in $list){ "
-        " if(($p -is [string]) -and ($p -match '^[A-Za-z]:\\\\[^*?\"<>|]+\\.exe$') -and (Test-Path -LiteralPath $p -PathType Leaf)){ "
+        " if(($p -is [string]) -and ($p -match '^[A-Za-z]:\\\\[^*?\"<>|]+\\.exe$')){ "
         f"  New-NetFirewallRule -DisplayName ('{product.APP_ID}: '+[IO.Path]::GetFileNameWithoutExtension($p)) "
         f"  -Group $group -Direction Outbound -Action Block -Program $p -RemoteAddress @({remote}) -Profile Any | Out-Null; $n++ }} }}; "
         "Set-Content -LiteralPath $result -Value ('ok '+$n) -Encoding UTF8 "
@@ -190,7 +190,11 @@ def sync(programs=None, *, allow_prompt=True):
     diagnostics.log("firewall", "sync result: " + result[:300])
     if not result.startswith("ok"):
         raise OSError(result.removeprefix("error ").strip())
-    return int(result.split()[1])
+    count = int(result.split()[1])
+    if count < len(programs):   # say so instead of silently asking to update again
+        raise OSError(tr(f"Брандмауэр закрыл {count} из {len(programs)} программ. Отправь отчёт из «Диагностики».",
+                         f"The firewall covered {count} of {len(programs)} apps. Send the report from Diagnostics."))
+    return count
 
 
 def remove_all():

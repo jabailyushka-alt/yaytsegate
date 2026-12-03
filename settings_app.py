@@ -3159,8 +3159,13 @@ def run_background():
     tray, menu = system_tray(app, worker)
     worker.finished.connect(lambda: app.exit(1), Qt.ConnectionType.QueuedConnection)
     worker.start()
-    threading.Thread(target=updates.watch, args=(Path(sys.executable).resolve(), worker.update_available.emit),
+    threading.Thread(target=lambda: client_autostart.start_quietly(lambda text: diagnostics.log("vpn", text)),
                      daemon=True).start()
+    def watch_updates():
+        if client_autostart.uptime() < 600:
+            time.sleep(180)   # no download while Windows is still starting
+        updates.watch(Path(sys.executable).resolve(), worker.update_available.emit)
+    threading.Thread(target=watch_updates, daemon=True).start()
     pending = {}
 
     def show_notices():
@@ -3229,8 +3234,10 @@ def run_background():
             asking[0] = False
     risks = QTimer(app, interval=1500)
     risks.timeout.connect(ask_risks)
-    risks.timeout.connect(check_risks)
     risks.start()
+    risk_checks = QTimer(app, interval=20_000)
+    risk_checks.timeout.connect(check_risks)
+    QTimer.singleShot(120_000 if booting else 3_000, lambda: (check_risks(), risk_checks.start()))
     notices = QTimer(app, interval=1500)
     notices.timeout.connect(show_notices)
     notices.start()
@@ -3245,14 +3252,18 @@ def run_background():
                 except Exception as error:
                     diagnostics.log("lists", f"{type(error).__name__}: {error}")
             threading.Thread(target=work, daemon=True).start()
-    try:
-        privacy_guard.forget_old()
-    except Exception as error:
-        diagnostics.log_error("forget_old", error)
+    booting = client_autostart.uptime() < 600   # started with Windows: everything optional waits a little
+
+    def forget_old():
+        try:
+            privacy_guard.forget_old()
+        except Exception as error:
+            diagnostics.log_error("forget_old", error)
+    QTimer.singleShot(240_000 if booting else 20_000, lambda: threading.Thread(target=forget_old, daemon=True).start())
     lists = QTimer(app, interval=6 * 3600 * 1000)
     lists.timeout.connect(refresh_lists)
     lists.start()
-    QTimer.singleShot(90_000, refresh_lists)
+    QTimer.singleShot(300_000 if booting else 90_000, refresh_lists)
     trimmer = QTimer(app, interval=30_000)
     trimmer.timeout.connect(lambda: None if menu.isVisible() else trim_memory())
     trimmer.start()
