@@ -1,7 +1,7 @@
 """The three browsers in the window: a card per job, install on any drive, fine-tuning of the private one."""
-from PySide6.QtCore import QFileInfo, Qt, Signal
+from PySide6.QtCore import QFileInfo, QSize, Qt, Signal
 from PySide6.QtGui import QCursor, QIcon
-from PySide6.QtWidgets import (QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QLabel, QPushButton, QToolTip,
+from PySide6.QtWidgets import (QBoxLayout, QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QLabel, QPushButton, QToolTip,
                                QVBoxLayout, QWidget)
 
 from pathlib import Path
@@ -31,6 +31,12 @@ def best_drive(found_drives):
     return max(found_drives, key=lambda item: item[1])[0]
 
 
+class Shrinkable(QWidget):
+    """Asks for its full width but lets the row get narrower, so the row can decide to stack instead."""
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+
 class TierCard(QFrame):
     changed = Signal()
 
@@ -55,11 +61,31 @@ class TierCard(QFrame):
         text.addWidget(label(title, "setLabel"))
         self.note = wrapped(line, "desc")
         text.addWidget(self.note)
-        row.addLayout(text, 1)
-        self.controls = QVBoxLayout()
+        text.addStretch()
+        self.body = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.body.setSpacing(px(10))
+        self.body.addLayout(text, 1)
+        self.holder = Shrinkable()
+        self.controls = QVBoxLayout(self.holder)
+        self.controls.setContentsMargins(0, 0, 0, 0)
         self.controls.setSpacing(px(6))
-        row.addLayout(self.controls)
+        self.body.addWidget(self.holder)
+        row.addLayout(self.body, 1)
+        self.stacked = False
         self.fill(found)
+
+    def resizeEvent(self, event):
+        """Buttons move under the text when the row is too narrow for both (small window, large fonts)."""
+        needed = px(34) + px(36) + px(200) + self.holder.sizeHint().width()
+        stacked = event.size().width() < needed
+        direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+        self.stacked = stacked
+        if self.body.direction() != direction:
+            self.body.setDirection(direction)
+            for index in range(self.controls.count()):
+                self.controls.setAlignment(self.controls.itemAt(index).widget() or self.controls.itemAt(index).layout(),
+                                           Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignRight)
+        super().resizeEvent(event)
 
     def clear(self):
         while self.controls.count():
@@ -88,12 +114,12 @@ class TierCard(QFrame):
                 picker.setItemData(picker.count() - 1, reason, Qt.ItemDataRole.ToolTipRole)
             picker.setCurrentIndex(max(0, picker.findData(chosen if chosen in names else "")))
             picker.activated.connect(lambda _index, picker=picker: self.assign(picker.currentData()))
-            self.controls.addWidget(picker, 0, Qt.AlignmentFlag.AlignRight)
+            self.controls.addWidget(picker, 0, Qt.AlignmentFlag.AlignLeft if self.stacked else Qt.AlignmentFlag.AlignRight)
             if self.tier.key == "private" and chosen and browser_roles.policy_name(chosen):
                 tune = QPushButton(tr("Настроить", "Set up"), objectName="quiet")
                 tune.setCursor(Qt.CursorShape.PointingHandCursor)
                 tune.clicked.connect(lambda: options_dialog(self.owner))
-                self.controls.addWidget(tune, 0, Qt.AlignmentFlag.AlignRight)
+                self.controls.addWidget(tune, 0, Qt.AlignmentFlag.AlignLeft if self.stacked else Qt.AlignmentFlag.AlignRight)
         suggested = browser_roles.offer(self.tier.browser)
         if suggested and self.tier.browser not in names:
             line = QHBoxLayout()

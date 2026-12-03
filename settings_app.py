@@ -134,6 +134,7 @@ class Snapshot(QThread):
         self.alive = True
         self.firewall_checked = 0.0
         self.firewall = None
+        self.active = True   # the window is in front: fresh data often; behind other windows: rarely
 
     def refresh(self):
         self.wake.set()
@@ -157,7 +158,7 @@ class Snapshot(QThread):
             except Exception as error:  # keep the loop alive; show the problem in the footer
                 diagnostics.log_error("snapshot", error)
                 self.ready.emit({"error": str(error)})
-            self.wake.wait(1.6)
+            self.wake.wait(1.6 if self.active else 8.0)
             forced = self.wake.is_set()
             self.wake.clear()
 
@@ -656,6 +657,10 @@ class Window(Frameless, QWidget):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange and self.content is not None:
             self.window_controls.sync()
+        if event.type() == QEvent.Type.ActivationChange and getattr(self, "snapshot", None) is not None:
+            self.snapshot.active = self.isActiveWindow() and not self.isMinimized()
+            if self.snapshot.active:
+                self.snapshot.refresh()
 
     def page_frame(self, page, title, subtitle="", *, scroll=False):
         outer = QVBoxLayout(page)
@@ -1938,6 +1943,7 @@ class Window(Frameless, QWidget):
                                           "чтобы его не связали с твоими аккаунтами",
                                           "Private browser only. The site won't open in an ordinary browser, so it "
                                           "can't be tied to your accounts"), existing and existing.private_only)
+        cookies = cache = fresh = period = None   # cleanup fields appear once the site is saved
         if existing:
             import leak_check
             server = existing.profile or global_mode.pinned().get(existing.id) or self.data.get("selected")
@@ -1945,9 +1951,9 @@ class Window(Frameless, QWidget):
             hours = leak_check.zone_mismatch(known.get("offset")) if known else 0
             if hours:
                 warning = wrapped(tr(f"Часы компьютера отличаются от страны сервера ({known.get('country')}) на "
-                                     f"{hours} ч. Сайт может это заметить: открывай его в своём профиле Firefox.",
+                                     f"{hours} ч. Открывай его через Яйцегейт: в Chromium-браузере сайт получит пояс страны VPN.",
                                      f"The computer's clock differs from the server's country ({known.get('country')}) "
-                                     f"by {hours} h. The site may notice: open it in its own Firefox profile."), "desc")
+                                     f"by {hours} h. Open it through Yaytsegate: in a Chromium browser the site gets the VPN country's zone."), "desc")
                 warning.setStyleSheet(f"color: {C['orange']};")
                 grid.addWidget(warning, grid.rowCount(), 0, 1, 2)
             cookies = self.action_box("cookies", "field")
@@ -2004,8 +2010,8 @@ class Window(Frameless, QWidget):
             title = name.text().strip() or state.get("title", "")
             extra = {"keep_server": keep.isChecked()}
             if kind == "site":
-                extra |= {"browser": browser.current(), "clean_before": fresh.isChecked(),
-                          "cache_days": period.currentData(), "isolated": isolated.isChecked(),
+                extra |= {"browser": browser.current(), "clean_before": bool(fresh and fresh.isChecked()),
+                          "cache_days": period.currentData() if period else 0, "isolated": isolated.isChecked(),
                           "private_only": private_only.isChecked()}
             try:
                 rule = routing_rules.make_rule(kind, title, target.text(), profile.current(),
@@ -2022,7 +2028,7 @@ class Window(Frameless, QWidget):
                         continue
             if not self.persist_rules(updated):
                 return
-            if kind == "site":
+            if kind == "site" and cookies is not None:
                 domain = routing_rules.site_domain(rule.target)
                 old = routing_rules.site_domain(existing.target) if existing else domain
                 sites = [item for item in self.policy.sites if item.domain not in (domain, old)]

@@ -169,6 +169,25 @@ def select_profile(rows, approvals, priority, active, delay):
         row.id != active))
 
 
+def v2rayn_pid(root):
+    """The running v2rayN from this folder. Works when v2rayN runs as administrator too
+    (PowerShell's Get-Process cannot read an elevated process's path, Windows' image name query can)."""
+    import os
+    import psutil
+    expected = os.path.normcase(os.path.realpath(Path(root) / gate.V2RAY_NAME))
+    same_name = []
+    for process in psutil.process_iter(["name"]):
+        if (process.info.get("name") or "").casefold() != gate.V2RAY_NAME.casefold():
+            continue
+        same_name.append(process.pid)
+        try:
+            if os.path.normcase(os.path.realpath(process.exe())) == expected:
+                return process.pid
+        except (psutil.Error, OSError):
+            continue
+    return same_name[0] if len(same_name) == 1 else None
+
+
 def switch(root, row, *, dry=False):
     records = catalog.profiles(root)
     keys = lambda item: (item.name, item.address.casefold(), item.port,
@@ -184,10 +203,10 @@ def switch(root, row, *, dry=False):
         "row": tr("Сервер не найден. Проверь фильтр v2rayN.", "Server not found. Check the v2rayN filter."),
         "blocked": tr("Windows заблокировала переключение v2rayN.", "Windows blocked v2rayN profile switching."),
     }, ensure_ascii=False)
-    script = ("$exe=" + integration.literal(root / gate.V2RAY_NAME) + "; "
-              f"$messages={integration.literal(messages)} | ConvertFrom-Json; "
-              "$p=Get-Process v2rayN -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe} | Select-Object -First 1; "
-              "if(!$p){throw $messages.start}; $pidV2=$p.Id; "
+    found = v2rayn_pid(root)
+    if found is None:
+        raise gate.Closed(tr("Сначала открой v2rayN.", "Open v2rayN first."))
+    script = (f"$messages={integration.literal(messages)} | ConvertFrom-Json; $pidV2={found}; "
               f"$profile={integration.literal(payload)} | ConvertFrom-Json; "
               f"$dry=${'true' if dry else 'false'}; ")
     if integration.ps(script + UI, tr("Переключение профиля v2rayN", "Switching v2rayN profile")) != "FOUND":
