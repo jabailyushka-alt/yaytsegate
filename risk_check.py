@@ -30,6 +30,8 @@ def refresh(port):
     zone = {"hours": hours, "iana": info.get("zone", ""), "country": info.get("country", "")} if hours else None
     with LOCK:
         STATE.update(zone=zone, checked=time.monotonic(), port=port)
+    import zone_browser
+    zone_browser.remember_zone(zone["iana"] if zone else "")
 
 
 def due():
@@ -43,9 +45,9 @@ def current():
     if not zone:
         return None
     return tr(f"Часы компьютера отличаются на {zone['hours']} ч от страны VPN ({zone['country']}). "
-              "Сайт может понять, что ты заходишь через VPN.",
+              "Сайт может понять, что ты заходишь через VPN. Открой его через Яйцегейт: он даст сайту пояс страны VPN.",
               f"The computer's clock is {zone['hours']} h off the VPN country ({zone['country']}). "
-              "A site can tell you're using a VPN.")
+              "A site can tell you're using a VPN. Open it through Yaytsegate: it gives the site the VPN country's zone.")
 
 
 def zone_name():

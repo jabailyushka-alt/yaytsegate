@@ -93,12 +93,12 @@ def run(port, selected=None, *, strict=False, firewall=False):
         if hours:
             items.append(("warn", tr(f"Часовой пояс отличается на {hours} ч", f"The time zone differs by {hours} h"),
                           tr("Сайт может заметить, что часы компьютера не совпадают со страной VPN. Для важных сайтов "
-                             "включи в их карточке «Отдельный профиль» и открывай их в Firefox: он скрывает часовой пояс. "
-                             "«Исправить» переставит часы Windows на пояс страны VPN, вернуть свой можно здесь же.",
+                             "открывай их через Яйцегейт: в Chrome, Edge, Brave и других Chromium он даст сайту пояс страны VPN, "
+                             "а часы Windows останутся твоими. Firefox в отдельном профиле показывает сайтам UTC.",
                              "A site can notice that the computer's clock does not match the VPN country. For important "
-                             "sites turn on “Own profile” in their card and open them in Firefox, which hides the time zone. "
-                             "“Fix” sets Windows to the VPN country's zone; restore yours here too."),
-                          "zone:" + info["zone"] if info.get("zone") else None))
+                             "sites open them through Yaytsegate: in Chrome, Edge, Brave and other Chromium browsers it gives the site "
+                             "the VPN country's zone while Windows keeps yours. Firefox in an own profile shows sites UTC."),
+                          None))
         else:
             items.append(("ok", tr("Часовой пояс совпадает со страной VPN", "The time zone matches the VPN country"),
                           "", None))

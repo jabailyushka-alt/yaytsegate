@@ -18,6 +18,8 @@ from pathlib import Path
 import select
 import socket
 import threading
+
+ZONED = threading.local()   # set per connection: the client is a browser on the VPN zone
 import time
 from urllib.parse import urlsplit
 import winreg
@@ -211,7 +213,7 @@ class Policy:
         """A rule site in a browser waits while a leak risk is unanswered; the window asks the user."""
         import browser_roles
         import risk_check
-        if rule.kind != "site" or name not in browser_roles.BROWSER_EXES:
+        if rule.kind != "site" or name not in browser_roles.BROWSER_EXES or getattr(ZONED, "value", False):
             return None
         if not self.cached("warn", 5.0, warn_enabled):
             return None
@@ -403,6 +405,10 @@ class Gate:
     def find_owner(self, peer):
         try:
             pid = gate.connection_owner(peer, ("127.0.0.1", self.port))
+            ZONED.value = False
+            if pid:
+                import zone_browser
+                ZONED.value = zone_browser.controlled(pid)
             return str(gate.process_details(pid)[0]) if pid else None
         except (OSError, gate.Closed):
             return None

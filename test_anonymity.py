@@ -271,3 +271,20 @@ class OwnClockTest(unittest.TestCase):
         with self.assertRaises(OSError):
             reg.OpenKey(reg.HKEY_CURRENT_USER, root + "\\" + slot)
         reg.DeleteKey(reg.HKEY_CURRENT_USER, root)
+
+
+class ZoneBrowserTest(unittest.TestCase):
+    def test_only_chromium_and_fresh_zone(self):
+        import os
+        import zone_browser
+        self.assertTrue(zone_browser.supported(r"C:\Brave\brave.exe"))
+        self.assertFalse(zone_browser.supported(r"D:\Tor Browser\Browser\firefox.exe"))
+        self.assertFalse(zone_browser.supported(r"C:\LibreWolf\librewolf.exe"))
+        zone_browser.ZONE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        zone_browser.remember_zone("Europe/Berlin")
+        self.assertEqual(zone_browser.wanted(), "Europe/Berlin")
+        old = zone_browser.ZONE_FILE.stat().st_mtime - 3600
+        os.utime(zone_browser.ZONE_FILE, (old, old))
+        self.assertIsNone(zone_browser.wanted())
+        zone_browser.remember_zone("")
+        self.assertIsNone(zone_browser.wanted())

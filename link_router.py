@@ -204,6 +204,12 @@ def open_url(url):
     browser = private or browser_for(url, rules) or fallback()
     if browser is None:
         raise OSError("No browser found")
+    if rule is not None:
+        import zone_browser
+        zone = zone_browser.wanted()
+        if zone and zone_browser.supported(browser):
+            zone_browser.launch(browser, url, rule, zone)
+            return
     if rule is not None and getattr(rule, "isolated", False):
         import site_profiles
         subprocess.Popen(site_profiles.command(browser, url, rule), close_fds=True)

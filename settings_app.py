@@ -3254,20 +3254,23 @@ def run_background():
         try:
             zone = risk_check.zone_name()
             actions = (("cancel", tr("Не открывать", "Don't open")), ("open", tr("Открыть всё равно", "Open anyway")))
-            if zone:
-                actions += (("fix", tr("Подстроить часы и открыть", "Match the clock and open")),)
+            import zone_browser
+            rule = next((r for r in routing_rules.load() if r.id == item["rule"]), None) if zone else None
+            browser = getattr(rule, "browser", None) or link_router.fallback()
+            if zone and zone_browser.supported(browser):
+                actions += (("fix", tr("Открыть с поясом страны VPN", "Open with the VPN country's zone")),)
+            else:
+                zone = ""
             choice = show_dialog(None, tr("Риск утечки", "Leak risk"),
                                  tr(f"«{item['name']}» ждёт твоего ответа", f"“{item['name']}” waits for your answer"),
                                  item["risk"], actions=actions, default="fix" if zone else "cancel",
                                  on_top=True)
             if choice == "fix":
-                import clock
                 try:
-                    clock.match(zone)
-                    risk_check.solved()
-                except (OSError, subprocess.SubprocessError) as error:
-                    diagnostics.log_error("clock", error)
-                    return
+                    zone_browser.launch(browser, item["url"], rule, zone)
+                except OSError as error:
+                    diagnostics.log_error("zone browser", error)
+                return
             elif choice == "open":
                 risk_check.accept(item["rule"], item["risk"])
             else:
@@ -3403,6 +3406,10 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--zone-browser":
+        import zone_browser
+        zone_browser.control(sys.argv[2])
+        raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--url":
         try:
             link_router.open_url(sys.argv[2])
