@@ -37,7 +37,7 @@
 5. [x] Решения Policy.decide полностью: bypass соседей, трекеры (filter_lists), private_only,
        risky и zoned, satisfied/rule_profile/remember (global_mode). Переключение сервера и поиск
        приватного браузера пока поручены старому exe (`--switch`, `--private-exe`).
-6. [ ] Keeper: системный прокси в реестре, claimed/saved/upstream в strict.json, уступка соседям.
+6. [x] Keeper: системный прокси в реестре, claimed/saved/upstream в strict.json, уступка соседям.
 7. [ ] Цикл: окно в фокусе через SetWinEventHook (события, без опроса), запуск правил-приложений
        через WMI/ETW или редкий опрос; status в background.json только при изменениях.
 8. [ ] Трей: меню как в старом фоне; «Открыть» запускает окно.

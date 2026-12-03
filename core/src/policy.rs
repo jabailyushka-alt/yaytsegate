@@ -347,6 +347,15 @@ impl Policy {
         Decision::vpn(id)
     }
 
+    /// Whether a rule's open tunnels may stay: the VPN is up and the rule's server is still the active one.
+    pub fn still_fits(&self, rule_id: &str) -> bool {
+        let rules = self.caches.lock().unwrap().rules.get(2.0, || rules::load(&self.data));
+        match rules.iter().find(|rule| rule.id == rule_id) {
+            Some(rule) => self.satisfied(rule) && self.upstream().is_some(),
+            None => false,
+        }
+    }
+
     pub fn take_notices(&self) -> Vec<Value> {
         std::mem::take(&mut *self.notices.lock().unwrap())
     }
