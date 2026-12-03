@@ -30,9 +30,9 @@ def ours(path):
         return False
 
 
-def browsers():
+def browsers(max_age=browser_setup.FRESH):
     """Installed browsers except Yaytsegate itself: [(name, exe path)]."""
-    return [(browser.name, str(path)) for browser, path in sorted(browser_setup.discover(),
+    return [(browser.name, str(path)) for browser, path in sorted(browser_setup.discover(max_age),
                                                                   key=lambda item: item[0].name.casefold())
             if browser.name != product.NAME and not ours(path)]
 

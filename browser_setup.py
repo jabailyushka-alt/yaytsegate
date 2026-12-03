@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import threading
+import time
 import winreg as reg
 
 import psutil
@@ -52,7 +54,25 @@ def exe_from_command(command):
     return Path(os.path.expandvars(match[1] or match[2])) if match else Path()
 
 
-def discover():
+_FOUND = {"at": -1e9, "items": None}
+_LINKS = {}            # shortcut path -> (modified, target): a shortcut is read once until it changes
+_LOCK = threading.Lock()
+FRESH = 30.0
+LINK_WORDS = ("firefox", "chrome", "chromium", "edge", "brave", "vivaldi", "opera", "yandex", "яндекс",
+              "librewolf", "waterfox", "tor", "mullvad", "browser", "браузер")
+
+
+def discover(max_age=FRESH):
+    """Installed browsers. The answer is reused for `max_age` seconds: the search reads many shortcuts."""
+    with _LOCK:
+        if _FOUND["items"] is not None and time.monotonic() - _FOUND["at"] < max_age:
+            return list(_FOUND["items"])
+        items = _discover()
+        _FOUND.update(at=time.monotonic(), items=items)
+        return list(items)
+
+
+def _discover():
     browsers = {}
     clients = r"Software\Clients\StartMenuInternet"
     app_paths = r"Software\Microsoft\Windows\CurrentVersion\App Paths"
@@ -120,8 +140,16 @@ def shortcut_targets():
         except OSError:
             continue
         for link in links:
+            if not any(word in link.stem.casefold() for word in LINK_WORDS):
+                continue   # only shortcuts named like a browser are read: reading one costs a few ms
             try:
-                target = windows_shortcuts.read(link)[0]
+                modified = link.stat().st_mtime_ns
+                known = _LINKS.get(link)
+                if known and known[0] == modified:
+                    target = known[1]
+                else:
+                    target = windows_shortcuts.read(link)[0]
+                    _LINKS[link] = (modified, target)
             except Exception:
                 continue
             if target:

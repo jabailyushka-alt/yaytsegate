@@ -180,7 +180,7 @@ class TierCard(QFrame):
                 browser_roles.assign(self.tier.key, suggested.name, exe)
             self.fill(found)
             self.changed.emit()
-        run_task(self.owner, lambda: (browser_roles.install(suggested, location), browser_roles.installed())[1],
+        run_task(self.owner, lambda: (browser_roles.install(suggested, location), browser_roles.installed(fresh=True))[1],
                  finished)
 
 

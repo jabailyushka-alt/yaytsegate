@@ -303,7 +303,7 @@ BROWSERS = [0.0, []]
 def known_browsers(max_age=30.0):
     """Installed browsers, looked up at most every half minute: the lookup touches the registry and disk."""
     if time.monotonic() - BROWSERS[0] > max_age:
-        BROWSERS[:] = [time.monotonic(), link_router.browsers()]
+        BROWSERS[:] = [time.monotonic(), link_router.browsers(max_age)]
     return list(BROWSERS[1])
 
 

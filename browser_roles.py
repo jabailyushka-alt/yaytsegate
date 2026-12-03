@@ -229,9 +229,9 @@ def supports(name, option):
     return policy_name(name) is not None
 
 
-def installed():
+def installed(fresh=False):
     """[(name, exe)] of installed browsers."""
-    return [(browser.name, str(path)) for browser, path in browser_setup.discover()]
+    return [(browser.name, str(path)) for browser, path in browser_setup.discover(0 if fresh else browser_setup.FRESH)]
 
 
 def offers_missing(found=None):
