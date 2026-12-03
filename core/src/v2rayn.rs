@@ -38,10 +38,25 @@ pub fn root(data: &Path) -> Option<PathBuf> {
         .find(|root| valid(root))
 }
 
+type Parsed = (PathBuf, Option<std::time::SystemTime>, Option<Value>);
+static SETTINGS: std::sync::Mutex<Option<Parsed>> = std::sync::Mutex::new(None);
+
+/// guiNConfig.json, parsed again only when the file changes.
 fn settings(root: &Path) -> Option<Value> {
-    let bytes = std::fs::read(configs(root).join("guiNConfig.json")).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+    let path = configs(root).join("guiNConfig.json");
+    let stamp = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+    let mut cache = SETTINGS.lock().unwrap();
+    if let Some((cached, when, value)) = &*cache {
+        if *cached == path && *when == stamp && stamp.is_some() {
+            return value.clone();
+        }
+    }
+    let value = std::fs::read(&path).ok().and_then(|bytes| {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+    });
+    *cache = Some((path, stamp, value.clone()));
+    value
 }
 
 /// The active server's id (IndexId).
@@ -56,11 +71,24 @@ pub fn proxy_port(root: &Path) -> Option<u16> {
     inbound.get(0)?.get("LocalPort")?.as_u64().filter(|&p| p > 0 && p < 65536).map(|p| p as u16)
 }
 
+static LAST_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// v2rayN from `root` is running. The last pid is checked first (one OpenProcess), the full process
+/// list only when it is gone.
 pub fn running(root: &Path) -> bool {
+    use std::sync::atomic::Ordering;
     let expected = crate::rules::normcase(&root.join(EXE).to_string_lossy());
-    crate::procs::list().into_iter()
+    let ours = |pid: u32| crate::owner::image_path(pid).map(|path| crate::rules::normcase(&path)) == Some(expected.clone());
+    let last = LAST_PID.load(Ordering::Relaxed);
+    if last != 0 && ours(last) {
+        return true;
+    }
+    let found = crate::procs::list().into_iter()
         .filter(|p| p.name.eq_ignore_ascii_case(EXE))
-        .any(|p| crate::owner::image_path(p.pid).map(|path| crate::rules::normcase(&path)) == Some(expected.clone()))
+        .find(|p| ours(p.pid))
+        .map_or(0, |p| p.pid);
+    LAST_PID.store(found, Ordering::Relaxed);
+    found != 0
 }
 
 pub fn port_alive(port: u16) -> bool {

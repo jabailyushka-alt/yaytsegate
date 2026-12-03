@@ -207,7 +207,7 @@ impl Policy {
         self.approvals().contains(&server).then_some(server)
     }
 
-    fn remember(&self, rule: &Rule, server: &str) {
+    pub fn remember(&self, rule: &Rule, server: &str) {
         if !rule.keep_server || rule.profile.as_deref().is_some_and(|p| !p.is_empty()) {
             return;
         }
@@ -219,7 +219,7 @@ impl Policy {
         let _ = state::write_json(&self.data.join("sticky-servers.json"), &Value::Object(data), true);
     }
 
-    fn selected(&self) -> Option<String> {
+    pub fn selected(&self) -> Option<String> {
         let mut caches = self.caches.lock().unwrap();
         caches.selected.get(0.4, || (self.hooks.selected)())
     }
@@ -309,7 +309,7 @@ impl Policy {
         ), Some(rule.id.clone())))
     }
 
-    fn forget_selected(&self, upstream: bool) {
+    pub fn forget_selected(&self, upstream: bool) {
         let mut caches = self.caches.lock().unwrap();
         caches.selected.forget();
         if upstream {

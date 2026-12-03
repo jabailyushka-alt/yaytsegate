@@ -9,3 +9,4 @@ pub mod proxy;
 pub mod rules;
 pub mod state;
 pub mod v2rayn;
+pub mod worker;
