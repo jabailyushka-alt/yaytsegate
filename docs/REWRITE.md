@@ -34,8 +34,9 @@
 3. [x] Владелец соединения: GetExtendedTcpTable → pid → путь exe (с кэшем).
 4. [x] Строгий режим — прокси (tokio): CONNECT и обычный HTTP, VPN-выход через HTTP CONNECT
        к порту клиента, страница блокировки, счётчики.
-5. [ ] Решения Policy.decide полностью: bypass соседей, трекеры (filter_lists), private_only,
-       risky и zoned, satisfied/rule_profile/remember (global_mode).
+5. [x] Решения Policy.decide полностью: bypass соседей, трекеры (filter_lists), private_only,
+       risky и zoned, satisfied/rule_profile/remember (global_mode). Переключение сервера и поиск
+       приватного браузера пока поручены старому exe (`--switch`, `--private-exe`).
 6. [ ] Keeper: системный прокси в реестре, claimed/saved/upstream в strict.json, уступка соседям.
 7. [ ] Цикл: окно в фокусе через SetWinEventHook (события, без опроса), запуск правил-приложений
        через WMI/ETW или редкий опрос; status в background.json только при изменениях.

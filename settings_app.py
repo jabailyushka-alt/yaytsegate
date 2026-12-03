@@ -3497,10 +3497,35 @@ def main():
     return code
 
 
+def core_answer(text, which=-11):
+    """Write to the pipe the Rust core gave us (a windowed exe has no sys.stdout)."""
+    data = (text + "\n").encode("utf-8")
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    handle = kernel.GetStdHandle(which)
+    if handle and handle != ctypes.c_void_p(-1).value:
+        written = ctypes.c_ulong(0)
+        kernel.WriteFile(ctypes.c_void_p(handle), data, len(data), ctypes.byref(written), None)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--zone-browser":
         import zone_browser
         zone_browser.control(sys.argv[2])
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--switch":
+        # For the Rust core: make the VPN client use this server ("-" = any approved one).
+        import global_mode
+        try:
+            core_answer(global_mode.prepare(None if sys.argv[2] == "-" else sys.argv[2]) or "")
+        except Exception as error:
+            core_answer(str(error), -12)
+            raise SystemExit(1)
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--private-exe":
+        # For the Rust core: the private browser's executable for its name in privacy.json.
+        import browser_roles
+        core_answer(browser_roles.private_exe() or "")
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--url":
         try:
