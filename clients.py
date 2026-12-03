@@ -224,8 +224,21 @@ def system_proxy_port():
     return int(match[1]) if match else None
 
 
+_HINTS = {}
+
+
 def config_hints(known):
-    """Secrets and controller ports written in a client's own configuration files."""
+    """Secrets and controller ports written in a client's own configuration files (read at most once a minute:
+    it walks the client's folders and reads its files)."""
+    cached = _HINTS.get(known.key)
+    if cached and time.monotonic() - cached[0] < 60:
+        return cached[1]
+    result = _config_hints(known)
+    _HINTS[known.key] = (time.monotonic(), result)
+    return result
+
+
+def _config_hints(known):
     secrets, ports = [], []
     for folder in known.configs:
         root = expand(folder)
@@ -324,18 +337,22 @@ def discover(max_age=5.0):
         return list(items)
 
 
+_PROBED = {}
+
+
 def scan():
     found = {}
     user = psutil.Process().username().casefold()
-    for process in psutil.process_iter(["name", "username"]):
+    for process in psutil.process_iter(["name"]):   # the owner is asked only for the few matches: it is slow
         known = BY_PROCESS.get((process.info.get("name") or "").casefold())
         if not known:
             continue
         item = found.setdefault(known.key, Detected(known.key, known.name, known.family))
         item.pids |= process_tree(process)
-        if item.exe is None and (process.info.get("username") or "").casefold() == user:
+        if item.exe is None:
             try:
-                item.exe = Path(process.exe())
+                if (process.username() or "").casefold() == user:
+                    item.exe = Path(process.exe())
             except (psutil.Error, OSError):
                 pass
     # Merge bare cores into the GUI that started them (sing-box under Hiddify and so on).
@@ -385,8 +402,14 @@ def scan():
         candidates = list(dict.fromkeys([stored.get(item.key, ""), *secrets, ""]))
         own = sorted({port for pid in item.pids for port in ports.get(pid, ())} | set(hinted))
         own = [port for port in own if port != proxy_port][:40]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(lambda port: (port, probe(port, candidates)), own))
+        memo = (item.key, tuple(own), tuple(candidates))
+        known_result = _PROBED.get(memo)
+        if known_result and time.monotonic() - known_result[0] < 60:
+            results = known_result[1]   # the ports were asked a minute ago: asking again costs threads and waits
+        else:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(lambda port: (port, probe(port, candidates)), own))
+            _PROBED[memo] = (time.monotonic(), results)
         for port, result in results:
             if result and not result[1]:
                 item.controller, item.secret, item.locked = f"http://127.0.0.1:{port}", result[0], False
