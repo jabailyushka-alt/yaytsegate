@@ -3404,7 +3404,7 @@ def run_background():
     lists.timeout.connect(refresh_lists)
     lists.start()
     QTimer.singleShot(300_000 if booting else 90_000, refresh_lists)
-    trimmer = QTimer(app, interval=30_000)
+    trimmer = QTimer(app, interval=600_000)   # emptying the working set often costs page faults (CPU)
     trimmer.timeout.connect(lambda: None if menu.isVisible() else trim_memory())
     trimmer.start()
     QTimer.singleShot(10_000, trim_memory)

@@ -372,8 +372,11 @@ def run():
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     previous_foreground = None
+    previous_pid = 0
     initial = True
     keeper = strict_gate.Keeper()
+    heavy_at, apps, client, written = 0.0, {}, None, (None, 0.0)
+    rules_seen = (None, [])
     while True:
         active = None
         focused = None
@@ -388,13 +391,28 @@ def run():
         except Exception:  # scheduled cache cleanup is best effort
             pass
         try:
-            client = clients.active()
-            client_name = client.name
-            active = client.selected() if client.running else None
-            apps = routing_rules.processes(routing_rules.load())
-            present = {rule.id for rule in apps.values()}
+            # The light part runs every half second (which window is in front); the scan of all
+            # processes, the client and the rules runs every few seconds: it was the background's main load.
             foreground = wintypes.DWORD()
             user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(foreground))
+            new_front = foreground.value and foreground.value not in apps and foreground.value != previous_pid
+            if time.monotonic() - heavy_at > 3.0 or new_front or client is None:
+                heavy_at = time.monotonic()
+                client = clients.active(clients.discover(30.0))
+                try:
+                    stamp = routing_rules.FILE.stat().st_mtime_ns
+                except OSError:
+                    stamp = None
+                if stamp != rules_seen[0]:
+                    rules_seen = (stamp, routing_rules.load())
+                apps = routing_rules.processes(rules_seen[1])
+                active = client.selected() if client.running else None
+                run.active = active
+            else:
+                active = getattr(run, "active", None)
+            previous_pid = foreground.value
+            client_name = client.name
+            present = {rule.id for rule in apps.values()}
             focused = apps[foreground.value].id if foreground.value in apps else None
             if not initial and not automatic.PURGING.exists():
                 chosen = None
@@ -406,6 +424,7 @@ def run():
                     try:
                         active = prepare(rule_profile(chosen, automatic.preferences()[0]), client=client)
                         remember(chosen, active)
+                        run.active = active
                         issue = ""
                     except (OSError, ValueError, KeyError, sqlite3.Error, gate.Closed) as error:
                         issue = f"{chosen.name} · {error}"
@@ -423,7 +442,9 @@ def run():
             if issue:
                 import diagnostics
                 diagnostics.log("worker", f"{client_name}: {issue}")
-        automatic.write_json(automatic.STATUS, {"time": time.time(), "mode": "global", "active": active,
-                                                "client": client_name, "pid": os.getpid(), "issue": issue,
-                                                "strict": keeper.snapshot()})
+        status = {"mode": "global", "active": active, "client": client_name, "pid": os.getpid(), "issue": issue,
+                  "strict": keeper.snapshot()}
+        if status != written[0] or time.monotonic() - written[1] > 4.0:   # readers want it under 12 s old
+            automatic.write_json(automatic.STATUS, {"time": time.time(), **status})
+            written = (status, time.monotonic())
         time.sleep(.55)
