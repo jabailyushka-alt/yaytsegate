@@ -23,7 +23,7 @@ def settings_file(root):
 def running(exe):
     import psutil
     name = Path(exe).name.casefold()
-    return any((process.info["name"] or "").casefold() == name for process in psutil.process_iter(["name"]))
+    return any((process.info.get("name") or "").casefold() == name for process in psutil.process_iter(["name"]))
 
 
 def write(exe, server):

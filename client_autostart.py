@@ -115,7 +115,7 @@ def uptime():
 def pids_of(exe):
     import psutil
     name = Path(exe).name.casefold()
-    return {process.pid for process in psutil.process_iter(["name"]) if (process.info["name"] or "").casefold() == name}
+    return {process.pid for process in psutil.process_iter(["name"]) if (process.info.get("name") or "").casefold() == name}
 
 
 def hide_windows(pids):

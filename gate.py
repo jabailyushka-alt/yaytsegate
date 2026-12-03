@@ -97,7 +97,7 @@ def candidates():
     except OSError:
         pass
     for process in psutil.process_iter(["name"]):
-        if (process.info["name"] or "").casefold() == V2RAY_NAME.casefold():
+        if (process.info.get("name") or "").casefold() == V2RAY_NAME.casefold():
             try:
                 yield Path(process.exe()).parent
             except psutil.Error:
@@ -228,7 +228,7 @@ def process_details(pid):
 def v2ray_running(root):
     expected = (root / V2RAY_NAME).resolve()
     for process in psutil.process_iter(["name"]):
-        name = process.info["name"]
+        name = process.info.get("name")
         if name and name.casefold() == V2RAY_NAME.casefold():
             try:
                 if Path(process.exe()).resolve() == expected:

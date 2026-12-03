@@ -328,12 +328,12 @@ def scan():
     found = {}
     user = psutil.Process().username().casefold()
     for process in psutil.process_iter(["name", "username"]):
-        known = BY_PROCESS.get((process.info["name"] or "").casefold())
+        known = BY_PROCESS.get((process.info.get("name") or "").casefold())
         if not known:
             continue
         item = found.setdefault(known.key, Detected(known.key, known.name, known.family))
         item.pids |= process_tree(process)
-        if item.exe is None and (process.info["username"] or "").casefold() == user:
+        if item.exe is None and (process.info.get("username") or "").casefold() == user:
             try:
                 item.exe = Path(process.exe())
             except (psutil.Error, OSError):

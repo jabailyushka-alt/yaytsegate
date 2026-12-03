@@ -111,7 +111,7 @@ def scan():
     by_process = {name.casefold(): tool for tool in TOOLS for name in tool.processes}
     running = {}
     for process in psutil.process_iter(["name"]):
-        tool = by_process.get((process.info["name"] or "").casefold())
+        tool = by_process.get((process.info.get("name") or "").casefold())
         if tool:
             running.setdefault(tool.key, set()).add(process.pid)
     from clients import uninstall_entries

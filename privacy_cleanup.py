@@ -187,10 +187,10 @@ def save_policy(policy):
 def browser_processes(executable):
     owner = psutil.Process().username().casefold()
     for process in psutil.process_iter(["name", "username"]):
-        if (process.info["name"] or "").casefold() != executable.name.casefold():
+        if (process.info.get("name") or "").casefold() != executable.name.casefold():
             continue
         try:
-            if (process.info["username"] or "").casefold() == owner and Path(process.exe()).resolve() == executable.resolve():
+            if (process.info.get("username") or "").casefold() == owner and Path(process.exe()).resolve() == executable.resolve():
                 yield process
         except (OSError, psutil.Error):
             continue

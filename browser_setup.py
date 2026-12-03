@@ -76,7 +76,7 @@ def discover():
                 value = values(hive, app_paths + "\\" + browser.exe, flags).get("", ("",))[0]
                 add(exe_from_command(value), known=browser)
     for process in psutil.process_iter(["name"]):
-        browser = next((b for b in KNOWN if b.exe == (process.info["name"] or "").lower()), None)
+        browser = next((b for b in KNOWN if b.exe == (process.info.get("name") or "").lower()), None)
         if browser and browser.name not in browsers:
             try:
                 add(Path(process.exe()), known=browser)
