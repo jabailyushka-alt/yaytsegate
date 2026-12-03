@@ -205,7 +205,11 @@ class Overview(QWidget):
             if note:
                 text.addWidget(wrapped(note, "desc"))
             row.addLayout(text, 1)
-            if rest and rest[0] == "dns":
+            import v2rayn_dns
+            if rest and rest[0] == "dns" and v2rayn_dns.waiting():
+                text.addWidget(wrapped(tr(f"Выбран {v2rayn_dns.waiting()}: пропишется при следующем запуске Windows.",
+                                          f"{v2rayn_dns.waiting()} chosen: written at the next Windows start."), "desc"))
+            elif rest and rest[0] == "dns":
                 button = QPushButton(tr("Поставить надёжный DNS", "Set a trusted DNS"), objectName="quiet")
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.clicked.connect(lambda: self.fix.emit("dns"))

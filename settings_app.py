@@ -2512,19 +2512,22 @@ class Window(Frameless, QWidget):
         for value, name in v2rayn_dns.CHOICES:
             picker.addItem(name, value)
         choice = show_dialog(self, "DNS", tr("Какой DNS поставить в v2rayN?", "Which DNS should v2rayN use?"), tr(
-            "Через него v2rayN узнаёт адреса сайтов, которые открываются без VPN. v2rayN перезапустится на пару "
-            "секунд, его окно не появится. Старые настройки сохранятся рядом в файле .yg-backup.",
-            "v2rayN uses it to look up sites that open without the VPN. v2rayN restarts for a couple of seconds "
-            "without showing its window. The old settings are kept next to it in a .yg-backup file."),
+            "Через него v2rayN узнаёт адреса сайтов, которые открываются без VPN. VPN не выключается: если v2rayN "
+            "сейчас работает, DNS пропишется при следующем запуске Windows. Старые настройки сохранятся в .yg-backup.",
+            "v2rayN uses it to look up sites that open without the VPN. The VPN stays on: if v2rayN is running, the "
+            "DNS is written at the next Windows start. The old settings are kept in a .yg-backup file."),
             extra=picker, actions=(("cancel", tr("Отмена", "Cancel")), ("set", tr("Поставить", "Set"))),
             default="set")
         if choice != "set":
             return
         server = picker.currentData()
 
-        def done(_result, error):
+        def done(result, error):
             if error:
                 alert(self, "DNS", str(error))
+            elif result == "waiting":
+                self.footer.setText(tr(f"DNS {server} пропишется в v2rayN при следующем запуске Windows. VPN не тронут.",
+                                       f"DNS {server} goes into v2rayN at the next Windows start. The VPN is untouched."))
             else:
                 self.footer.setText(tr(f"DNS v2rayN: {server}.", f"v2rayN DNS: {server}."))
             self.findings_at = -999

@@ -224,13 +224,20 @@ class ToolsTest(unittest.TestCase):
             config = root / "guiConfigs" / "guiNConfig.json"
             config.write_text(json.dumps({"SimpleDNSItem": {"DirectDNS": "119.29.29.29", "RemoteDNS": "x"},
                                           "Other": 1}), encoding="utf-8")
-            v2rayn_dns.set_direct(exe, "1.1.1.1")
+            pending = root / "pending.json"
+            self.assertEqual(v2rayn_dns.set_direct(exe, "1.1.1.1", pending), "done")
             data = json.loads(config.read_text(encoding="utf-8"))
             self.assertEqual(data["SimpleDNSItem"], {"DirectDNS": "1.1.1.1", "RemoteDNS": "x"})
             self.assertEqual(data["Other"], 1)
             self.assertTrue((root / "guiConfigs" / "guiNConfig.json.yg-backup").exists())
             with self.assertRaises(ValueError):
-                v2rayn_dns.set_direct(exe, "6.6.6.6")
+                v2rayn_dns.set_direct(exe, "6.6.6.6", pending)
+            with mock.patch.object(v2rayn_dns, "running", lambda _exe: True):   # VPN on: nothing is stopped
+                self.assertEqual(v2rayn_dns.set_direct(exe, "9.9.9.9", pending), "waiting")
+                self.assertIsNone(v2rayn_dns.apply_pending(pending))
+            self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["SimpleDNSItem"]["DirectDNS"], "1.1.1.1")
+            self.assertEqual(v2rayn_dns.apply_pending(pending), "9.9.9.9")
+            self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["SimpleDNSItem"]["DirectDNS"], "9.9.9.9")
 
     def test_zone_mapping(self):
         import clock

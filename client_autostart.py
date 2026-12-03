@@ -147,6 +147,14 @@ def start_quietly(log=None):
         return
     pids = pids_of(exe)   # one look at the process list; then only window checks, which cost almost nothing
     if not pids:
+        try:   # a DNS chosen while the VPN ran is written now, before the VPN app starts
+            import v2rayn_dns
+            server = v2rayn_dns.apply_pending()
+            if server and log:
+                log(f"dns set to {server}")
+        except Exception as error:
+            if log:
+                log(f"dns: {error}")
         pids = {subprocess.Popen([exe], cwd=str(Path(exe).parent), close_fds=True,
                                  creationflags=subprocess.DETACHED_PROCESS).pid}
     deadline = time.monotonic() + 60
