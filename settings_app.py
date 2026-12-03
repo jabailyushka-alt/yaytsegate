@@ -3155,6 +3155,7 @@ def run_background():
     diagnostics.install_hooks()
     diagnostics.log("start", f"{product.VERSION} background admin={diagnostics.is_admin()}")
     app.setQuitOnLastWindowClosed(False)
+    booting = client_autostart.uptime() < 600   # started with Windows: everything optional waits a little
     worker = RelayWorker()
     tray, menu = system_tray(app, worker)
     worker.finished.connect(lambda: app.exit(1), Qt.ConnectionType.QueuedConnection)
@@ -3252,8 +3253,6 @@ def run_background():
                 except Exception as error:
                     diagnostics.log("lists", f"{type(error).__name__}: {error}")
             threading.Thread(target=work, daemon=True).start()
-    booting = client_autostart.uptime() < 600   # started with Windows: everything optional waits a little
-
     def forget_old():
         try:
             privacy_guard.forget_old()
